@@ -970,3 +970,23 @@ func TestGetStatefulSetStatusMessage_AllScenarios(t *testing.T) {
 		})
 	}
 }
+
+func TestReadyMessageIsStable(t *testing.T) {
+	fake := &fakes.FakeCustomCtrlClient{}
+	server := &v1alpha1.SpireServer{}
+	for i := 0; i < 20; i++ {
+		manager := NewManager(fake)
+		manager.AddCondition("B", "Failure", "second", metav1.ConditionFalse)
+		manager.AddCondition("A", "Failure", "first", metav1.ConditionFalse)
+		if err := manager.ApplyStatus(context.Background(), server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fake.StatusUpdateWithRetryCallCount() != 1 {
+		t.Fatal("condition iteration causes status write churn")
+	}
+	ready := apimeta.FindStatusCondition(server.Status.Conditions, v1alpha1.Ready)
+	if ready == nil || ready.Message != "A: first" {
+		t.Fatalf("Ready message not stable, got %+v", ready)
+	}
+}
