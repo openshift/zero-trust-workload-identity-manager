@@ -66,7 +66,14 @@ func (m *Manager) setCondition(conditionType, reason, message string, status met
 	}
 }
 
-// SetReadyCondition sets Ready from operand health conditions, distinguishing rollouts from failures.
+// HasCondition reports whether a condition type was recorded this reconcile.
+func (m *Manager) HasCondition(conditionType string) bool {
+	_, ok := m.conditions[conditionType]
+	return ok
+}
+
+// SetReadyCondition sets the Ready condition based on all other conditions
+// Distinguishes between "Progressing" (normal startup/rollout) and "Failed" (actual errors)
 func (m *Manager) SetReadyCondition() {
 	hasProgressing := false
 	hasFailure := false
