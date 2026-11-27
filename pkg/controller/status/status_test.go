@@ -1006,3 +1006,26 @@ func TestReadyMessageIsStable(t *testing.T) {
 		t.Fatalf("Ready message not stable, got %+v", ready)
 	}
 }
+
+// SPIRE-766: removing UpstreamAgentAvailable must not drop unrelated conditions.
+func TestRemoveConditionUpstreamAgentAvailable(t *testing.T) {
+	fake := &fakes.FakeCustomCtrlClient{}
+	server := &v1alpha1.SpireServer{}
+	server.Status.Conditions = []metav1.Condition{
+		{Type: "UpstreamAgentAvailable", Status: metav1.ConditionFalse, Reason: "TrustBundleMissing"},
+		{Type: "StatefulSetAvailable", Status: metav1.ConditionTrue, Reason: "StatefulSetReady"},
+	}
+	manager := NewManager(fake)
+	manager.RemoveCondition("UpstreamAgentAvailable")
+	if err := manager.ApplyStatus(context.Background(), server, nil, func() *v1alpha1.ConditionalStatus {
+		return &server.Status.ConditionalStatus
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if apimeta.FindStatusCondition(server.Status.Conditions, "UpstreamAgentAvailable") != nil {
+		t.Fatal("removed condition remains")
+	}
+	if apimeta.FindStatusCondition(server.Status.Conditions, "StatefulSetAvailable") == nil {
+		t.Fatal("unrelated condition was dropped")
+	}
+}
