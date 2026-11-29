@@ -15,6 +15,7 @@ import (
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/controller/status"
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/controller/utils"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -819,16 +820,23 @@ func TestReconcileRoute_ManagedRouteDisabled(t *testing.T) {
 		},
 	}
 
+	ctx := context.Background()
 	statusMgr := status.NewManager(fakeClient)
-	err := reconciler.reconcileRoute(context.Background(), oidc, statusMgr, false)
+	apimeta.SetStatusCondition(&oidc.Status.Conditions, metav1.Condition{
+		Type: RouteAvailable, Status: metav1.ConditionTrue, Reason: "ManagedRouteCreated",
+	})
 
-	if err != nil {
-		t.Errorf("Expected no error, got: %v", err)
-	}
-	// No create/update should be called when disabled
-	if fakeClient.CreateCallCount() != 0 {
-		t.Error("Expected no Create call when ManagedRoute is disabled")
-	}
+	require.NoError(t, reconciler.reconcileRoute(ctx, oidc, statusMgr, false))
+	require.Zero(t, fakeClient.CreateCallCount())
+	require.NoError(t, statusMgr.ApplyStatus(ctx, oidc, func() *v1alpha1.ConditionalStatus {
+		return &oidc.Status.ConditionalStatus
+	}))
+
+	route := apimeta.FindStatusCondition(oidc.Status.Conditions, RouteAvailable)
+	require.NotNil(t, route)
+	assert.Equal(t, metav1.ConditionFalse, route.Status)
+	assert.Equal(t, "ManagedRouteDisabled", route.Reason)
+	assert.True(t, apimeta.IsStatusConditionTrue(oidc.Status.Conditions, v1alpha1.Ready))
 }
 
 // TestReconcileRoute_CreateSuccess tests successful Route creation
