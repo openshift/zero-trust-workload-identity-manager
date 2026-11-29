@@ -23,35 +23,50 @@ type Condition struct {
 	Message string
 }
 
+type conditionEntry struct {
+	Condition
+	skipReadiness bool
+}
+
 // Manager handles status updates for operand resources
 type Manager struct {
 	customClient customClient.CustomCtrlClient
-	conditions   map[string]Condition
+	conditions   map[string]conditionEntry
 }
 
 // NewManager creates a new status manager
 func NewManager(customClient customClient.CustomCtrlClient) *Manager {
 	return &Manager{
 		customClient: customClient,
-		conditions:   make(map[string]Condition),
+		conditions:   make(map[string]conditionEntry),
 	}
 }
 
 // AddCondition adds or updates a condition
 func (m *Manager) AddCondition(conditionType, reason, message string, status metav1.ConditionStatus) {
-	m.conditions[conditionType] = Condition{
-		Type:    conditionType,
-		Status:  status,
-		Reason:  reason,
-		Message: message,
+	m.setCondition(conditionType, reason, message, status, false)
+}
+
+// AddInformationalCondition publishes a condition and excludes it from readiness.
+func (m *Manager) AddInformationalCondition(conditionType, reason, message string, status metav1.ConditionStatus) {
+	m.setCondition(conditionType, reason, message, status, true)
+}
+
+func (m *Manager) setCondition(conditionType, reason, message string, status metav1.ConditionStatus, skipReadiness bool) {
+	m.conditions[conditionType] = conditionEntry{
+		Condition: Condition{
+			Type:    conditionType,
+			Status:  status,
+			Reason:  reason,
+			Message: message,
+		},
+		skipReadiness: skipReadiness,
 	}
 }
 
 // SetReadyCondition sets the Ready condition based on all other conditions
 // Distinguishes between "Progressing" (normal startup/rollout) and "Failed" (actual errors)
 func (m *Manager) SetReadyCondition() {
-	// Check if any condition (except Ready, Degraded, and CreateOnlyMode) is False
-	// Note: CreateOnlyMode=False is normal (disabled state), not a failure
 	hasProgressing := false
 	hasFailure := false
 	failureMessages := []string{}
@@ -66,7 +81,8 @@ func (m *Manager) SetReadyCondition() {
 
 	for condType, cond := range m.conditions {
 		// Skip conditions that don't indicate operational health
-		if condType == v1alpha1.Ready || condType == v1alpha1.Degraded || condType == utils.CreateOnlyModeStatusType {
+		if cond.skipReadiness || condType == v1alpha1.Ready ||
+			condType == v1alpha1.Degraded || condType == utils.CreateOnlyModeStatusType {
 			continue
 		}
 		if cond.Status == metav1.ConditionFalse {
