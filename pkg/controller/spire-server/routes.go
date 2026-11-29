@@ -209,8 +209,7 @@ func (r *SpireServerReconciler) reconcileRoute(ctx context.Context, server *v1al
 			// If route is already ready, don't update the status to avoid overwriting the reason
 		}
 	} else {
-		// Only update status to disabled
-		statusMgr.AddCondition(RouteAvailable, "FederationRouteDisabled",
+		statusMgr.AddInformationalCondition(RouteAvailable, "FederationRouteDisabled",
 			"Federation managed route disabled",
 			metav1.ConditionFalse)
 	}
