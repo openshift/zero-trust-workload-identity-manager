@@ -28,13 +28,12 @@ const (
 	spireServerStatefulSetSpireControllerManagerConfigHashAnnotationKey = "ztwim.openshift.io/spire-controller-manager-config-hash"
 	spireServerHealthPort                                               = "server-healthz"
 	spireCtrlMgrHealthPort                                              = "ctrlmgr-healthz"
-	upstreamAgentConfigHashAnnotation                                   = "ztwim.openshift.io/upstream-agent-config-hash"
-	upstreamAgentBundleHashAnnotation                                   = "ztwim.openshift.io/upstream-agent-bundle-hash"
+	upstreamAgentConfigHashAnnotation = "ztwim.openshift.io/upstream-agent-config-hash"
 )
 
 // reconcileStatefulSet reconciles the Spire Server StatefulSet
-func (r *SpireServerReconciler) reconcileStatefulSet(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager, createOnlyMode bool, spireServerConfigMapHash, spireControllerManagerConfigMapHash, upstreamConfigHash, upstreamBundleHash string) error {
-	sts := GenerateSpireServerStatefulSet(&server.Spec, spireServerConfigMapHash, spireControllerManagerConfigMapHash, upstreamConfigHash, upstreamBundleHash)
+func (r *SpireServerReconciler) reconcileStatefulSet(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager, createOnlyMode bool, spireServerConfigMapHash, spireControllerManagerConfigMapHash, upstreamConfigHash string) error {
+	sts := GenerateSpireServerStatefulSet(&server.Spec, spireServerConfigMapHash, spireControllerManagerConfigMapHash, upstreamConfigHash)
 	if err := controllerutil.SetControllerReference(server, sts, r.scheme); err != nil {
 		r.log.Error(err, "failed to set controller reference on spire server stateful set resource")
 		statusMgr.AddCondition(StatefulSetAvailable, "SpireServerStatefulSetGenerationFailed",
@@ -92,7 +91,7 @@ const (
 
 func GenerateSpireServerStatefulSet(config *v1alpha1.SpireServerSpec,
 	spireServerConfigMapHash string,
-	SpireControllerManagerConfigMapHash, upstreamConfigHash, upstreamBundleHash string) *appsv1.StatefulSet {
+	SpireControllerManagerConfigMapHash, upstreamConfigHash string) *appsv1.StatefulSet {
 
 	// Generate standardized labels once and reuse them
 	labels := utils.SpireServerLabels(config.Labels)
@@ -284,8 +283,9 @@ func GenerateSpireServerStatefulSet(config *v1alpha1.SpireServerSpec,
 	if config.UpstreamAuthority != nil {
 		addUpstreamAuthorityToStatefulSet(sts, config.UpstreamAuthority)
 		if config.UpstreamAuthority.Spire != nil {
+			// Config-hash only: trust-bundle Secret mounts are kubelet-synced and
+			// the upstream agent rebootstrap_mode=auto picks up rotations in place.
 			sts.Spec.Template.Annotations[upstreamAgentConfigHashAnnotation] = upstreamConfigHash
-			sts.Spec.Template.Annotations[upstreamAgentBundleHashAnnotation] = upstreamBundleHash
 		}
 	}
 

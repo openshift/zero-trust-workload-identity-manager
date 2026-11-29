@@ -2242,8 +2242,8 @@ func TestUpstreamAgentConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	nextHash := generateConfigHashFromString(updated.Data[upstreamAgentConfigKey])
-	before := GenerateSpireServerStatefulSet(&server.Spec, "", "", hash, "")
-	after := GenerateSpireServerStatefulSet(&server.Spec, "", "", nextHash, "")
+	before := GenerateSpireServerStatefulSet(&server.Spec, "", "", hash)
+	after := GenerateSpireServerStatefulSet(&server.Spec, "", "", nextHash)
 	if hash == nextHash || !needsUpdate(*before, *after) {
 		t.Fatal("changed configuration does not roll StatefulSet")
 	}

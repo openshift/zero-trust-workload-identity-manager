@@ -43,7 +43,7 @@ func TestGenerateSpireServerStatefulSet(t *testing.T) {
 	controllerConfigHash := "test-controller-hash"
 
 	// Call the function
-	statefulSet := GenerateSpireServerStatefulSet(config, serverConfigHash, controllerConfigHash, "", "")
+	statefulSet := GenerateSpireServerStatefulSet(config, serverConfigHash, controllerConfigHash, "")
 
 	// Test basic metadata
 	t.Run("Validates StatefulSet metadata", func(t *testing.T) {
@@ -244,7 +244,7 @@ func TestGenerateSpireServerStatefulSet(t *testing.T) {
 			},
 		}
 
-		customStatefulSet := GenerateSpireServerStatefulSet(configWithPersistence, serverConfigHash, controllerConfigHash, "", "")
+		customStatefulSet := GenerateSpireServerStatefulSet(configWithPersistence, serverConfigHash, controllerConfigHash, "")
 		pvc := customStatefulSet.Spec.VolumeClaimTemplates[0]
 
 		// Check AccessMode
@@ -278,7 +278,7 @@ func TestGenerateSpireServerStatefulSet(t *testing.T) {
 			},
 		}
 
-		rwxStatefulSet := GenerateSpireServerStatefulSet(configWithRWX, serverConfigHash, controllerConfigHash, "", "")
+		rwxStatefulSet := GenerateSpireServerStatefulSet(configWithRWX, serverConfigHash, controllerConfigHash, "")
 		pvc := rwxStatefulSet.Spec.VolumeClaimTemplates[0]
 
 		if len(pvc.Spec.AccessModes) != 1 || pvc.Spec.AccessModes[0] != corev1.ReadWriteMany {
@@ -297,7 +297,7 @@ func TestGenerateSpireServerStatefulSet(t *testing.T) {
 			},
 		}
 
-		storageClassStatefulSet := GenerateSpireServerStatefulSet(configWithCustomStorageClass, serverConfigHash, controllerConfigHash, "", "")
+		storageClassStatefulSet := GenerateSpireServerStatefulSet(configWithCustomStorageClass, serverConfigHash, controllerConfigHash, "")
 		pvc := storageClassStatefulSet.Spec.VolumeClaimTemplates[0]
 
 		// Verify AccessMode is set correctly
@@ -327,7 +327,7 @@ func TestGenerateSpireServerStatefulSet(t *testing.T) {
 			},
 		}
 
-		statefulSet := GenerateSpireServerStatefulSet(configWithNilLabels, serverConfigHash, controllerConfigHash, "", "")
+		statefulSet := GenerateSpireServerStatefulSet(configWithNilLabels, serverConfigHash, controllerConfigHash, "")
 
 		// Verify we have all standard labels
 		expectedLabels := utils.SpireServerLabels(nil)
@@ -351,7 +351,7 @@ func TestGenerateSpireServerStatefulSet(t *testing.T) {
 			},
 		}
 
-		statefulSet := GenerateSpireServerStatefulSet(configWithEmptyLabels, serverConfigHash, controllerConfigHash, "", "")
+		statefulSet := GenerateSpireServerStatefulSet(configWithEmptyLabels, serverConfigHash, controllerConfigHash, "")
 
 		// Verify we have all standard labels
 		expectedLabels := utils.SpireServerLabels(nil)
@@ -398,7 +398,7 @@ func TestGenerateSpireServerStatefulSetWithTLSSecret(t *testing.T) {
 			},
 		}
 
-		statefulSet := GenerateSpireServerStatefulSet(config, serverConfigHash, controllerConfigHash, "", "")
+		statefulSet := GenerateSpireServerStatefulSet(config, serverConfigHash, controllerConfigHash, "")
 		podSpec := statefulSet.Spec.Template.Spec
 
 		// Check that we have 6 volumes (5 base + 1 TLS)
@@ -471,7 +471,7 @@ func TestGenerateSpireServerStatefulSetWithTLSSecret(t *testing.T) {
 			},
 		}
 
-		statefulSet := GenerateSpireServerStatefulSet(config, serverConfigHash, controllerConfigHash, "", "")
+		statefulSet := GenerateSpireServerStatefulSet(config, serverConfigHash, controllerConfigHash, "")
 		podSpec := statefulSet.Spec.Template.Spec
 
 		// Should have 5 volumes (no TLS volume)
@@ -813,7 +813,7 @@ func TestGenerateSpireServerStatefulSetWithFederation(t *testing.T) {
 				Federation: tt.federation,
 			}
 
-			sts := GenerateSpireServerStatefulSet(config, "test-hash", "test-hash", "", "")
+			sts := GenerateSpireServerStatefulSet(config, "test-hash", "test-hash", "")
 
 			// Check volume count
 			if len(sts.Spec.Template.Spec.Volumes) != tt.expectedVolumeCount {
@@ -947,7 +947,7 @@ func TestReconcileStatefulSet(t *testing.T) {
 			fakeClient.UpdateReturns(tt.updateError)
 
 			statusMgr := status.NewManager(fakeClient)
-			err := reconciler.reconcileStatefulSet(context.Background(), server, statusMgr, tt.createOnlyMode, "server-hash", "controller-hash", "", "")
+			err := reconciler.reconcileStatefulSet(context.Background(), server, statusMgr, tt.createOnlyMode, "server-hash", "controller-hash", "")
 
 			if tt.expectError && err == nil {
 				t.Error("Expected error but got none")
@@ -985,7 +985,7 @@ func TestGenerateStatefulSet_VaultK8sAuth(t *testing.T) {
 		},
 	}
 
-	sts := GenerateSpireServerStatefulSet(config, "hash1", "hash2", "", "")
+	sts := GenerateSpireServerStatefulSet(config, "hash1", "hash2", "")
 
 	var foundVolume bool
 	for _, vol := range sts.Spec.Template.Spec.Volumes {
@@ -1057,7 +1057,7 @@ func TestGenerateStatefulSet_VaultCACert(t *testing.T) {
 		},
 	}
 
-	sts := GenerateSpireServerStatefulSet(config, "hash1", "hash2", "", "")
+	sts := GenerateSpireServerStatefulSet(config, "hash1", "hash2", "")
 
 	var foundVolume bool
 	for _, vol := range sts.Spec.Template.Spec.Volumes {
@@ -1110,7 +1110,7 @@ func TestGenerateStatefulSet_CertManager(t *testing.T) {
 		},
 	}
 
-	sts := GenerateSpireServerStatefulSet(config, "hash1", "hash2", "", "")
+	sts := GenerateSpireServerStatefulSet(config, "hash1", "hash2", "")
 
 	for _, vol := range sts.Spec.Template.Spec.Volumes {
 		if vol.Name == "vault-token" || vol.Name == "upstream-ca" {
@@ -1127,7 +1127,7 @@ func TestGenerateStatefulSet_NoUpstreamAuthority(t *testing.T) {
 		},
 	}
 
-	sts := GenerateSpireServerStatefulSet(config, "hash1", "hash2", "", "")
+	sts := GenerateSpireServerStatefulSet(config, "hash1", "hash2", "")
 
 	for _, vol := range sts.Spec.Template.Spec.Volumes {
 		if vol.Name == "vault-token" || vol.Name == "upstream-ca" {
@@ -1140,7 +1140,7 @@ func TestDownstreamCredentialMounts(t *testing.T) {
 	t.Setenv("OPERATOR_NAMESPACE", nestedTestNamespace)
 	server, _ := nestedFixture()
 	server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = append(server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters, v1alpha1.DownstreamCluster{Name: nestedTestSecondCluster})
-	sts := GenerateSpireServerStatefulSet(&server.Spec, "config", "scm", "", "")
+	sts := GenerateSpireServerStatefulSet(&server.Spec, "config", "scm", "")
 	pod := sts.Spec.Template.Spec
 	if sts.Spec.Template.Annotations[securityv1.RequiredSCCAnnotation] != utils.RestrictedV2SCCName {
 		t.Fatal("SCC changed")
@@ -1185,11 +1185,11 @@ func TestDownstreamCredentialMounts(t *testing.T) {
 		}
 	}
 	server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0], server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[1] = server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[1], server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0]
-	if !reflect.DeepEqual(sts, GenerateSpireServerStatefulSet(&server.Spec, "config", "scm", "", "")) {
+	if !reflect.DeepEqual(sts, GenerateSpireServerStatefulSet(&server.Spec, "config", "scm", "")) {
 		t.Fatal("order-only pod churn")
 	}
 	server.Spec.NodeAttestor = nil
-	local := GenerateSpireServerStatefulSet(&server.Spec, "config", "scm", "", "")
+	local := GenerateSpireServerStatefulSet(&server.Spec, "config", "scm", "")
 	if len(local.Spec.Template.Spec.Volumes) != len(pod.Volumes)-2 {
 		t.Fatal("removed registrations left credential volumes")
 	}
@@ -1197,7 +1197,7 @@ func TestDownstreamCredentialMounts(t *testing.T) {
 func TestUpstreamSidecarSecurityAndVolumes(t *testing.T) {
 	t.Setenv("RELATED_IMAGE_SPIRE_AGENT", "example.org/spire-agent:test")
 	server := upstreamTestServer()
-	sts := GenerateSpireServerStatefulSet(&server.Spec, "server", "manager", "upstream", "")
+	sts := GenerateSpireServerStatefulSet(&server.Spec, "server", "manager", "upstream")
 	pod := sts.Spec.Template.Spec
 	if pod.ServiceAccountName != "spire-server" || sts.Spec.Template.Annotations[securityv1.RequiredSCCAnnotation] != utils.RestrictedV2SCCName {
 		t.Fatal("changed service account or SCC")

@@ -199,7 +199,7 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
-	upstreamBundleHash, bundleReady, err := r.readUpstreamTrustBundle(ctx, &server, statusMgr)
+	bundleReady, err := r.readUpstreamTrustBundle(ctx, &server, statusMgr)
 	if err != nil || !bundleReady {
 		return ctrl.Result{}, err
 	}
@@ -211,7 +211,7 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	// Reconcile StatefulSet
-	if err := r.reconcileStatefulSet(ctx, effectiveServer, statusMgr, createOnlyMode, spireServerConfigMapHash, spireControllerManagerConfigMapHash, upstreamConfigHash, upstreamBundleHash); err != nil {
+	if err := r.reconcileStatefulSet(ctx, effectiveServer, statusMgr, createOnlyMode, spireServerConfigMapHash, spireControllerManagerConfigMapHash, upstreamConfigHash); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -228,7 +228,6 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			spireServerStatefulSetSpireServerConfigHashAnnotationKey:            spireServerConfigMapHash,
 			spireServerStatefulSetSpireControllerManagerConfigHashAnnotationKey: spireControllerManagerConfigMapHash,
 			upstreamAgentConfigHashAnnotation:                                   upstreamConfigHash,
-			upstreamAgentBundleHashAnnotation:                                   upstreamBundleHash,
 		}
 		if err := r.reconcileUpstreamAgentAvailability(ctx, &server, statusMgr, expected); err != nil {
 			return ctrl.Result{}, err
@@ -396,10 +395,6 @@ func (r *SpireServerReconciler) validateProxyConfiguration(statusMgr *status.Man
 
 // needsUpdate returns true if StatefulSet needs to be updated
 func needsUpdate(current, desired appsv1.StatefulSet) bool {
-	if current.Spec.Template.Annotations[upstreamAgentBundleHashAnnotation] != desired.Spec.Template.Annotations[upstreamAgentBundleHashAnnotation] {
-		return true
-	}
-
 	if current.Spec.Template.Annotations[upstreamAgentConfigHashAnnotation] != desired.Spec.Template.Annotations[upstreamAgentConfigHashAnnotation] {
 		return true
 	}
@@ -449,30 +444,30 @@ func (r *SpireServerReconciler) handleTTLValidation(ctx context.Context, server 
 	return nil
 }
 
-func (r *SpireServerReconciler) readUpstreamTrustBundle(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager) (string, bool, error) {
+func (r *SpireServerReconciler) readUpstreamTrustBundle(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager) (bool, error) {
 	if !hasSpireUpstream(server) {
-		return "", true, nil
+		return true, nil
 	}
 	name := server.Spec.UpstreamAuthority.Spire.TrustBundleSecret
 	var secret corev1.Secret
 	if err := r.ctrlClient.Get(ctx, types.NamespacedName{Name: name, Namespace: utils.GetOperatorNamespace()}, &secret); err != nil {
 		if kerrors.IsNotFound(err) {
 			statusMgr.AddCondition(UpstreamAgentAvailable, "TrustBundleMissing", fmt.Sprintf("Secret %s/%s not found", utils.GetOperatorNamespace(), name), metav1.ConditionFalse)
-			return "", false, nil
+			return false, nil
 		}
 		statusMgr.AddCondition(UpstreamAgentAvailable, "UpstreamAgentNotReady", "Unable to read upstream trust bundle Secret", metav1.ConditionFalse)
-		return "", false, err
+		return false, err
 	}
 	bundle := secret.Data[upstreamAgentBundleKey]
 	if len(bundle) == 0 {
 		statusMgr.AddCondition(UpstreamAgentAvailable, "TrustBundleMissing", fmt.Sprintf("Secret %s must contain non-empty %s", name, upstreamAgentBundleKey), metav1.ConditionFalse)
-		return "", false, nil
+		return false, nil
 	}
 	if err := validateUpstreamTrustBundle(bundle); err != nil {
 		statusMgr.AddCondition(UpstreamAgentAvailable, "UpstreamAgentNotReady", fmt.Sprintf("Secret %s has an invalid %s: %v", name, upstreamAgentBundleKey, err), metav1.ConditionFalse)
-		return "", false, nil
+		return false, nil
 	}
-	return generateConfigHash(bundle), true, nil
+	return true, nil
 }
 
 func (r *SpireServerReconciler) mapUpstreamPod(_ context.Context, obj client.Object) []reconcile.Request {

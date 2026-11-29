@@ -2501,12 +2501,9 @@ func TestUpstreamTrustBundleLifecycle(t *testing.T) {
 				return nil
 			}
 			manager := status.NewManager(fake)
-			hash, ready, err := r.readUpstreamTrustBundle(context.Background(), server, manager)
+			ready, err := r.readUpstreamTrustBundle(context.Background(), server, manager)
 			if (err != nil) != (tc.name == "read-error") || ready != tc.ready {
 				t.Fatalf("ready=%v, error=%v", ready, err)
-			}
-			if ready && hash != generateConfigHash(tc.bundle) {
-				t.Fatal("hash is not derived from actual bundle bytes")
 			}
 			if err := manager.ApplyStatus(context.Background(), server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
 				t.Fatal(err)
@@ -2521,23 +2518,21 @@ func TestUpstreamTrustBundleLifecycle(t *testing.T) {
 		})
 	}
 	server := upstreamTestServer()
-	old := GenerateSpireServerStatefulSet(&server.Spec, "s", "m", "a", generateConfigHash(valid))
-	updated := GenerateSpireServerStatefulSet(&server.Spec, "s", "m", "a", generateConfigHash(testTrustBundle(t)))
-	if !needsUpdate(*old, *updated) {
-		t.Fatal("trust rotation does not trigger rollout")
+	enabled := GenerateSpireServerStatefulSet(&server.Spec, "s", "m", "a")
+	// Bundle Secret content alone must not force a pod rollout; kubelet syncs the
+	// mounted Secret and rebootstrap_mode=auto refreshes trust in place.
+	if needsUpdate(*enabled, *GenerateSpireServerStatefulSet(&server.Spec, "s", "m", "a")) {
+		t.Fatal("identical config unexpectedly requires update")
 	}
 	server.Spec.UpstreamAuthority = nil
-	disabled := GenerateSpireServerStatefulSet(&server.Spec, "s", "m", "", "")
-	if !needsUpdate(*updated, *disabled) || len(disabled.Spec.Template.Spec.Containers) != 2 || disabled.Spec.Template.Spec.ShareProcessNamespace != nil {
+	disabled := GenerateSpireServerStatefulSet(&server.Spec, "s", "m", "")
+	if !needsUpdate(*enabled, *disabled) || len(disabled.Spec.Template.Spec.Containers) != 2 || disabled.Spec.Template.Spec.ShareProcessNamespace != nil {
 		t.Fatal("disable did not remove integration")
 	}
 	for _, volume := range disabled.Spec.Template.Spec.Volumes {
 		if strings.HasPrefix(volume.Name, "upstream-") {
 			t.Fatal("upstream volume remains after disable")
 		}
-	}
-	if _, exists := disabled.Spec.Template.Annotations[upstreamAgentBundleHashAnnotation]; exists {
-		t.Fatal("bundle annotation remains")
 	}
 	if _, exists := disabled.Spec.Template.Annotations[upstreamAgentConfigHashAnnotation]; exists {
 		t.Fatal("config annotation remains")
@@ -2552,12 +2547,12 @@ func TestUpstreamAgentAvailability(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			server := upstreamTestServer()
 			server.Generation = 7
-			sts := GenerateSpireServerStatefulSet(&server.Spec, "s", "m", "a", "b")
+			sts := GenerateSpireServerStatefulSet(&server.Spec, "s", "m", "a")
 			sts.UID, sts.Generation = "sts-uid", 4
 			sts.OwnerReferences = []metav1.OwnerReference{{UID: server.UID, Controller: boolPtr(true)}}
 			sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: 4, UpdateRevision: "current"}
 			expected := map[string]string{}
-			for _, key := range []string{spireServerStatefulSetSpireServerConfigHashAnnotationKey, spireServerStatefulSetSpireControllerManagerConfigHashAnnotationKey, upstreamAgentConfigHashAnnotation, upstreamAgentBundleHashAnnotation} {
+			for _, key := range []string{spireServerStatefulSetSpireServerConfigHashAnnotationKey, spireServerStatefulSetSpireControllerManagerConfigHashAnnotationKey, upstreamAgentConfigHashAnnotation} {
 				expected[key] = sts.Spec.Template.Annotations[key]
 			}
 			pod := &corev1.Pod{ObjectMeta: *sts.Spec.Template.ObjectMeta.DeepCopy(), Spec: *sts.Spec.Template.Spec.DeepCopy()}
@@ -2584,7 +2579,7 @@ func TestUpstreamAgentAvailability(t *testing.T) {
 			case "old-revision":
 				pod.Labels[appsv1.ControllerRevisionHashLabelKey] = "old"
 			case "old-pod-config":
-				pod.Annotations[upstreamAgentBundleHashAnnotation] = "old"
+				pod.Annotations[upstreamAgentConfigHashAnnotation] = "old"
 			case "old-sts-config":
 				sts.Spec.Template.Annotations[upstreamAgentConfigHashAnnotation] = "old"
 			case "no-sidecar":
@@ -2769,8 +2764,11 @@ func TestReconcileUpstreamLifecycle(t *testing.T) {
 	secret.Data[upstreamAgentBundleKey] = testTrustBundle(t)
 	save(secret)
 	reconcile()
-	if condition().Status != metav1.ConditionFalse {
-		t.Fatal("old pod ready after bundle rotation")
+	if condition().Status != metav1.ConditionTrue {
+		t.Fatal("bundle rotation forced sidecar NotReady")
+	}
+	if fake.UpdateCallCount() != writes {
+		t.Fatal("bundle rotation triggered StatefulSet update")
 	}
 	current := objects[keyFor(server)].(*v1alpha1.SpireServer)
 	current.Spec.UpstreamAuthority = nil
