@@ -277,7 +277,7 @@ func TestDownstreamConfigurationLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstHash := generateConfigHashFromString(firstCM.Data[utils.SpireServerConfigKey])
-	firstPod := GenerateSpireServerStatefulSet(&effective.Spec, firstHash, "scm", "", "").Spec.Template
+	firstPod := GenerateSpireServerStatefulSet(&effective.Spec, firstHash, "scm", "").Spec.Template
 	if err := backing.Get(ctx, client.ObjectKeyFromObject(secret), secret); err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestDownstreamConfigurationLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	rotatedHash := generateConfigHashFromString(rotatedCM.Data[utils.SpireServerConfigKey])
-	rotatedPod := GenerateSpireServerStatefulSet(&rotated.Spec, rotatedHash, "scm", "", "").Spec.Template
+	rotatedPod := GenerateSpireServerStatefulSet(&rotated.Spec, rotatedHash, "scm", "").Spec.Template
 	if !reflect.DeepEqual(firstCM.Data, rotatedCM.Data) || !reflect.DeepEqual(firstPod, rotatedPod) {
 		t.Fatal("valid credential rotation changed config or pod template")
 	}
@@ -304,7 +304,7 @@ func TestDownstreamConfigurationLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	changedHash := generateConfigHashFromString(changedCM.Data[utils.SpireServerConfigKey])
-	changedPod := GenerateSpireServerStatefulSet(&effective.Spec, changedHash, "scm", "", "").Spec.Template
+	changedPod := GenerateSpireServerStatefulSet(&effective.Spec, changedHash, "scm", "").Spec.Template
 	if changedPod.Annotations[spireServerStatefulSetSpireServerConfigHashAnnotationKey] == firstPod.Annotations[spireServerStatefulSetSpireServerConfigHashAnnotationKey] {
 		t.Fatal("config hash not propagated")
 	}
