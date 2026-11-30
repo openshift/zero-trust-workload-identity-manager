@@ -23,6 +23,7 @@ type Condition struct {
 	Message string
 }
 
+// conditionEntry holds a condition to publish and whether to skip it when calculating Ready.
 type conditionEntry struct {
 	Condition
 	skipReadiness bool
@@ -52,6 +53,7 @@ func (m *Manager) AddInformationalCondition(conditionType, reason, message strin
 	m.setCondition(conditionType, reason, message, status, true)
 }
 
+// setCondition records the latest status and readiness setting for the given condition type.
 func (m *Manager) setCondition(conditionType, reason, message string, status metav1.ConditionStatus, skipReadiness bool) {
 	m.conditions[conditionType] = conditionEntry{
 		Condition: Condition{
@@ -64,8 +66,7 @@ func (m *Manager) setCondition(conditionType, reason, message string, status met
 	}
 }
 
-// SetReadyCondition sets the Ready condition based on all other conditions
-// Distinguishes between "Progressing" (normal startup/rollout) and "Failed" (actual errors)
+// SetReadyCondition sets Ready from operand health conditions, distinguishing rollouts from failures.
 func (m *Manager) SetReadyCondition() {
 	hasProgressing := false
 	hasFailure := false
@@ -80,7 +81,8 @@ func (m *Manager) SetReadyCondition() {
 	}
 
 	for condType, cond := range m.conditions {
-		// Skip conditions that don't indicate operational health
+		// Check for False conditions other than Ready, Degraded, CreateOnlyMode, and informational conditions.
+		// CreateOnlyMode=False simply means create-only mode is disabled.
 		if cond.skipReadiness || condType == v1alpha1.Ready ||
 			condType == v1alpha1.Degraded || condType == utils.CreateOnlyModeStatusType {
 			continue
