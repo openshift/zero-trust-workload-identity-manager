@@ -404,10 +404,11 @@ func TestDisabledFederationRouteKeepsServerReady(t *testing.T) {
 		Type: RouteAvailable, Status: metav1.ConditionTrue, Reason: "FederationRouteCreated",
 	})
 
+	statusAtGet := server.Status.DeepCopy()
 	if err := reconciler.reconcileRoute(ctx, server, mgr, createRouteTestZTWIM(), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.ApplyStatus(ctx, server, func() *v1alpha1.ConditionalStatus {
+	if err := mgr.ApplyStatus(ctx, server, statusAtGet, func() *v1alpha1.ConditionalStatus {
 		return &server.Status.ConditionalStatus
 	}); err != nil {
 		t.Fatal(err)

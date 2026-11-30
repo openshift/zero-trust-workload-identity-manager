@@ -826,9 +826,10 @@ func TestReconcileRoute_ManagedRouteDisabled(t *testing.T) {
 		Type: RouteAvailable, Status: metav1.ConditionTrue, Reason: "ManagedRouteCreated",
 	})
 
+	statusAtGet := oidc.Status.DeepCopy()
 	require.NoError(t, reconciler.reconcileRoute(ctx, oidc, statusMgr, false))
 	require.Zero(t, fakeClient.CreateCallCount())
-	require.NoError(t, statusMgr.ApplyStatus(ctx, oidc, func() *v1alpha1.ConditionalStatus {
+	require.NoError(t, statusMgr.ApplyStatus(ctx, oidc, statusAtGet, func() *v1alpha1.ConditionalStatus {
 		return &oidc.Status.ConditionalStatus
 	}))
 

@@ -158,7 +158,8 @@ func TestDisabledRouteDuringStatefulSetRollout(t *testing.T) {
 	mgr.AddCondition("StatefulSetAvailable", "StatefulSetNotReady",
 		"StatefulSet has 0/1 replicas ready", metav1.ConditionFalse)
 	server := &v1alpha1.SpireServer{}
-	if err := mgr.ApplyStatus(context.Background(), server, func() *v1alpha1.ConditionalStatus {
+	statusAtGet := server.Status.DeepCopy()
+	if err := mgr.ApplyStatus(context.Background(), server, statusAtGet, func() *v1alpha1.ConditionalStatus {
 		return &server.Status.ConditionalStatus
 	}); err != nil {
 		t.Fatal(err)
