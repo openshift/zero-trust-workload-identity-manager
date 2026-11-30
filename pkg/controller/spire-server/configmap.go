@@ -45,7 +45,7 @@ const (
 	upstreamAgentBundleKey      = "bundle.crt"
 	upstreamAgentTokenDir       = "/var/run/secrets/tokens"
 	upstreamAgentTokenName      = "spire-agent"
-	upstreamAgentHealthPort     = 8082
+	upstreamAgentHealthPort     = 8084
 
 	// Upstream Authority defaults
 	defaultIssuerKind      = "Issuer"
