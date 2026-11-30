@@ -2666,8 +2666,8 @@ func TestReconcileUpstreamLifecycle(t *testing.T) {
 	ctx := context.Background()
 	server, parent := upstreamTestServer(), upstreamTestParent()
 	server.Spec.JwtIssuer = "https://example.org"
-	// Keep this test focused on upstream-agent lifecycle; NP reconcile needs a
-	// networking scheme/owner refs and otherwise churns on every pass.
+	// This test covers nested SPIRE sidecar lifecycle, not NetworkPolicy reconcile.
+	// Default managedNetworkPolicy would keep rewriting NPs (and status timestamps) each pass.
 	server.Spec.ManagedNetworkPolicy = "false"
 	parent.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "ZeroTrustWorkloadIdentityManager"}
 	parent.Name, parent.UID = "cluster", "parent-uid"
