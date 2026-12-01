@@ -221,7 +221,9 @@ func (r *SpireServerReconciler) reconcileRoute(ctx context.Context, server *v1al
 // reconcileManagedGRPCRoute creates or updates the gRPC endpoint Route when spec.managedRoute is "true".
 func (r *SpireServerReconciler) reconcileManagedGRPCRoute(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager, ztwim *v1alpha1.ZeroTrustWorkloadIdentityManager, createOnlyMode bool) error {
 	if !utils.StringToBool(server.Spec.ManagedRoute) {
-		statusMgr.RemoveCondition(ManagedGRPCRouteAvailable)
+		statusMgr.AddCondition(ManagedGRPCRouteAvailable, "ManagedRouteDisabled",
+			"gRPC endpoint managed route disabled",
+			metav1.ConditionFalse)
 		return nil
 	}
 

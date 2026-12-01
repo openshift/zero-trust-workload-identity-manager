@@ -25,35 +25,26 @@ type Condition struct {
 
 // Manager handles status updates for operand resources
 type Manager struct {
-	customClient      customClient.CustomCtrlClient
-	conditions        map[string]Condition
-	removedConditions map[string]struct{}
+	customClient customClient.CustomCtrlClient
+	conditions   map[string]Condition
 }
 
 // NewManager creates a new status manager
 func NewManager(customClient customClient.CustomCtrlClient) *Manager {
 	return &Manager{
-		customClient:      customClient,
-		conditions:        make(map[string]Condition),
-		removedConditions: make(map[string]struct{}),
+		customClient: customClient,
+		conditions:   make(map[string]Condition),
 	}
 }
 
 // AddCondition adds or updates a condition
 func (m *Manager) AddCondition(conditionType, reason, message string, status metav1.ConditionStatus) {
-	delete(m.removedConditions, conditionType)
 	m.conditions[conditionType] = Condition{
 		Type:    conditionType,
 		Status:  status,
 		Reason:  reason,
 		Message: message,
 	}
-}
-
-// RemoveCondition marks a condition to be removed from the resource status on apply.
-func (m *Manager) RemoveCondition(conditionType string) {
-	delete(m.conditions, conditionType)
-	m.removedConditions[conditionType] = struct{}{}
 }
 
 // SetReadyCondition sets the Ready condition based on all other conditions
@@ -75,8 +66,6 @@ func (m *Manager) SetReadyCondition() {
 
 	for condType, cond := range m.conditions {
 		// Skip conditions that don't indicate operational health.
-		// ManagedGRPCRouteAvailable is omitted when spec.managedRoute is false (RemoveCondition);
-		// when present and False, it contributes to Ready like other conditions.
 		if condType == v1alpha1.Ready || condType == v1alpha1.Degraded || condType == utils.CreateOnlyModeStatusType {
 			continue
 		}
@@ -142,10 +131,6 @@ func (m *Manager) ApplyStatus(ctx context.Context, obj client.Object, statusAtGe
 			LastTransitionTime: metav1.Now(),
 		}
 		apimeta.SetStatusCondition(&status.Conditions, newCondition)
-	}
-
-	for conditionType := range m.removedConditions {
-		apimeta.RemoveStatusCondition(&status.Conditions, conditionType)
 	}
 
 	conditionsChanged := !equality.Semantic.DeepEqual(originalStatus, status)
