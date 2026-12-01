@@ -523,6 +523,36 @@ func TestDisabledFederationRouteKeepsServerReady(t *testing.T) {
 	}
 }
 
+func TestDisabledManagedGRPCRouteKeepsServerReady(t *testing.T) {
+	ctx := context.Background()
+	fakeClient := &fakes.FakeCustomCtrlClient{}
+	reconciler := newRouteTestReconciler(fakeClient)
+	mgr := status.NewManager(fakeClient)
+	server := createManagedGRPCRouteTestServer()
+	server.Spec.ManagedRoute = "false"
+	apimeta.SetStatusCondition(&server.Status.Conditions, metav1.Condition{
+		Type: ManagedGRPCRouteAvailable, Status: metav1.ConditionTrue, Reason: "RouteCreated",
+	})
+
+	statusAtGet := server.Status.DeepCopy()
+	if err := reconciler.reconcileManagedGRPCRoute(ctx, server, mgr, createRouteTestZTWIM(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ApplyStatus(ctx, server, statusAtGet, func() *v1alpha1.ConditionalStatus {
+		return &server.Status.ConditionalStatus
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	route := apimeta.FindStatusCondition(server.Status.Conditions, ManagedGRPCRouteAvailable)
+	if route == nil || route.Status != metav1.ConditionFalse || route.Reason != "ManagedRouteDisabled" {
+		t.Fatalf("expected ManagedGRPCRouteAvailable=False / ManagedRouteDisabled, got %+v", route)
+	}
+	if !apimeta.IsStatusConditionTrue(server.Status.Conditions, v1alpha1.Ready) {
+		t.Fatalf("expected Ready=True, got %+v", server.Status.Conditions)
+	}
+}
+
 func TestReconcileManagedGRPCRoute(t *testing.T) {
 	tests := []struct {
 		name           string
