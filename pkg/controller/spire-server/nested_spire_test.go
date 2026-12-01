@@ -162,7 +162,7 @@ func TestReconcileDownstreamClustersDisabled(t *testing.T) {
 			if fc.GetCallCount() != 0 {
 				t.Fatal("disabled downstream configuration must not read credential Secrets or reconcile entries")
 			}
-			if err := mgr.ApplyStatus(ctx, server, func() *v1alpha1.ConditionalStatus {
+			if err := mgr.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus {
 				return &server.Status.ConditionalStatus
 			}); err != nil {
 				t.Fatal(err)
@@ -915,7 +915,7 @@ func TestReconcileDownstreamEntriesStatus(t *testing.T) {
 			if createOnly && fc.UpdateCallCount() != 0 {
 				t.Fatal("create-only mode updated entries")
 			}
-			if err := manager.ApplyStatus(ctx, server, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
+			if err := manager.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
 				t.Fatal(err)
 			}
 			condition := apimeta.FindStatusCondition(server.Status.Conditions, DownstreamClustersValid)
@@ -949,7 +949,7 @@ func TestReconcileDownstreamEntriesStatus(t *testing.T) {
 				if err := r.reconcileDownstreamEntries(ctx, server, parent, manager, createOnly); err != nil {
 					t.Fatal(err)
 				}
-				if err := manager.ApplyStatus(ctx, server, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
+				if err := manager.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
 					t.Fatal(err)
 				}
 				if fc.StatusUpdateWithRetryCallCount() != before {
@@ -991,7 +991,7 @@ func TestDownstreamConditionIgnoresEntryStatus(t *testing.T) {
 			if err := r.reconcileDownstreamEntries(ctx, server, parent, manager, false); err != nil {
 				t.Fatal(err)
 			}
-			if err := manager.ApplyStatus(ctx, server, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
+			if err := manager.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
 				t.Fatal(err)
 			}
 			condition := apimeta.FindStatusCondition(server.Status.Conditions, DownstreamClustersValid)
@@ -1043,7 +1043,7 @@ func TestDownstreamEntryFailureAfterFirstEntry(t *testing.T) {
 				if fc.GetCallCount() != 2 {
 					t.Fatal("first entry prevented reconciling the second entry")
 				}
-				if err := manager.ApplyStatus(ctx, server, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
+				if err := manager.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
 					t.Fatal(err)
 				}
 				condition := apimeta.FindStatusCondition(server.Status.Conditions, DownstreamClustersValid)
@@ -1132,7 +1132,7 @@ func TestDownstreamCredentialRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := mgr.ApplyStatus(ctx, server, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
+		if err := mgr.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
 			t.Fatal(err)
 		}
 		var entries spiffev1alpha1.ClusterStaticEntryList

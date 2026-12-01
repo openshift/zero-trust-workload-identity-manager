@@ -537,7 +537,7 @@ func TestRemoveConditionPersistsWithoutOtherChanges(t *testing.T) {
 	mgr.RemoveCondition("OptionalFeatureValid")
 	apply := func() {
 		t.Helper()
-		if err := mgr.ApplyStatus(context.Background(), obj, func() *v1alpha1.ConditionalStatus {
+		if err := mgr.ApplyStatus(context.Background(), obj, nil, func() *v1alpha1.ConditionalStatus {
 			return &obj.Status.ConditionalStatus
 		}); err != nil {
 			t.Fatal(err)
@@ -570,7 +570,7 @@ func TestRemoveConditionOrdering(t *testing.T) {
 				wantReady = metav1.ConditionFalse
 			}
 			obj := &v1alpha1.SpireServer{}
-			if err := mgr.ApplyStatus(context.Background(), obj, func() *v1alpha1.ConditionalStatus {
+			if err := mgr.ApplyStatus(context.Background(), obj, nil, func() *v1alpha1.ConditionalStatus {
 				return &obj.Status.ConditionalStatus
 			}); err != nil {
 				t.Fatal(err)
