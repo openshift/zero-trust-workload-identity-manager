@@ -23,10 +23,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"sync"
+
 	"github.com/go-logr/logr"
+
+	reconcilers "reconciler.io/runtime/reconcilers"
 
 	"github.com/openshift/zero-trust-workload-identity-manager/api/v1alpha1"
 	customClient "github.com/openshift/zero-trust-workload-identity-manager/pkg/client"
@@ -115,14 +120,30 @@ func contains(s, substr string) bool {
 }
 
 // ZeroTrustWorkloadIdentityManagerReconciler manages the ZeroTrustWorkloadIdentityManager singleton instance
-// and aggregates status from all operand CRs
+// and aggregates status from all operand CRs by composing reconciler.io/runtime sub-reconcilers
+// instead of a monolithic Reconcile method:
+//
+//	ResourceReconciler fetches the CR and requeues on lookup errors
+//	├─ BeforeReconcile keeps the OLM OperatorCondition in sync when the
+//	│                   singleton was deleted (best effort)
+//	└─ Advice ManageStatus stashes the per-reconcile status manager and
+//	   │                 applies collected conditions when the flow ends
+//	   └─ Sequence
+//	      ├─ AggregateOperands  collects operand statuses and records the
+//	      │                    OperandsAvailable/Ready/CreateOnlyMode conditions
+//	      └─ SyncOperatorCondition syncs the Upgradeable condition to OLM
+//	                         (best effort - failures are logged only)
 type ZeroTrustWorkloadIdentityManagerReconciler struct {
 	ctrlClient            customClient.CustomCtrlClient
+	client                client.Client
 	ctx                   context.Context
 	eventRecorder         record.EventRecorder
 	log                   logr.Logger
 	scheme                *runtime.Scheme
 	operatorConditionName string
+
+	composeOnce sync.Once
+	composed    *reconcilers.ResourceReconciler[*v1alpha1.ZeroTrustWorkloadIdentityManager]
 }
 
 // +kubebuilder:rbac:groups=config.openshift.io,resources=apiservers,verbs=get;list;watch
@@ -210,6 +231,7 @@ func New(mgr ctrl.Manager) (*ZeroTrustWorkloadIdentityManagerReconciler, error) 
 	}
 	return &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            c,
+		client:                c.GetClient(),
 		ctx:                   context.Background(),
 		eventRecorder:         mgr.GetEventRecorderFor(utils.ZeroTrustWorkloadIdentityManagerControllerName),
 		log:                   ctrl.Log.WithName(utils.ZeroTrustWorkloadIdentityManagerControllerName),
@@ -238,32 +260,76 @@ func setCreateOnlyModeCondition(statusMgr *status.Manager, existingConditions []
 }
 
 // Reconcile ensures the ZeroTrustWorkloadIdentityManager 'cluster' instance exists
-// and aggregates status from all managed operand CRs
+// and aggregates status from all managed operand CRs. The work is delegated to
+// the composed reconciler.io/runtime tree.
 func (r *ZeroTrustWorkloadIdentityManagerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	r.log.Info(fmt.Sprintf("reconciling %s", utils.ZeroTrustWorkloadIdentityManagerControllerName))
-	var config v1alpha1.ZeroTrustWorkloadIdentityManager
-	err := r.ctrlClient.Get(ctx, req.NamespacedName, &config)
-	if err != nil {
-		if apierror.IsNotFound(err) {
-			// Update OperatorCondition for OLM integration (best effort - don't fail reconciliation if it fails)
-			// Upgradeable condition is only set on OperatorCondition, not on ZTWIM CR
-			if err := r.updateOperatorCondition(ctx, utils.IsInCreateOnlyMode(), []v1alpha1.OperandStatus{}); err != nil {
-				r.log.Error(err, "failed to update OperatorCondition, continuing (operator may be running outside OLM)")
+	r.composeOnce.Do(func() { r.composed = r.newResourceReconciler() })
+	return r.composed.Reconcile(ctx, req)
+}
+
+// newResourceReconciler composes the reconciler.io/runtime tree for the ZTWIM
+// status aggregation lifecycle. See the
+// ZeroTrustWorkloadIdentityManagerReconciler doc comment.
+func (r *ZeroTrustWorkloadIdentityManagerReconciler) newResourceReconciler() *reconcilers.ResourceReconciler[*v1alpha1.ZeroTrustWorkloadIdentityManager] {
+	return &reconcilers.ResourceReconciler[*v1alpha1.ZeroTrustWorkloadIdentityManager]{
+		Name:   "ZeroTrustWorkloadIdentityManager",
+		Type:   &v1alpha1.ZeroTrustWorkloadIdentityManager{},
+		Config: reconcilers.Config{Client: r.client, Recorder: r.eventRecorder},
+		// When the singleton is deleted, still sync the OperatorCondition for
+		// OLM integration (best effort - don't fail reconciliation if it fails)
+		BeforeReconcile: func(ctx context.Context, req reconcile.Request) (context.Context, reconcile.Result, error) {
+			var config v1alpha1.ZeroTrustWorkloadIdentityManager
+			if err := r.ctrlClient.Get(ctx, req.NamespacedName, &config); err != nil {
+				if apierror.IsNotFound(err) {
+					if err := r.updateOperatorCondition(ctx, utils.IsInCreateOnlyMode(), []v1alpha1.OperandStatus{}); err != nil {
+						r.log.Error(err, "failed to update OperatorCondition, continuing (operator may be running outside OLM)")
+					}
+				}
 			}
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, err
+			return nil, reconcile.Result{}, nil
+		},
+		// status is persisted by the ManageStatus advice through the status
+		// manager, keeping the conflict-aware status write path.
+		SkipStatusUpdate: true,
+		Reconciler: &reconcilers.Advice[*v1alpha1.ZeroTrustWorkloadIdentityManager]{
+			Name: "ManageStatus",
+			Before: func(ctx context.Context, config *v1alpha1.ZeroTrustWorkloadIdentityManager) (context.Context, reconcile.Result, error) {
+				return status.StashManager(ctx, status.NewManager(r.ctrlClient), nil), reconcile.Result{}, nil
+			},
+			Reconciler: reconcilers.Sequence[*v1alpha1.ZeroTrustWorkloadIdentityManager]{
+				&reconcilers.SyncReconciler[*v1alpha1.ZeroTrustWorkloadIdentityManager]{
+					Name: "AggregateOperands",
+					Sync: r.aggregateOperands,
+				},
+				&reconcilers.SyncReconciler[*v1alpha1.ZeroTrustWorkloadIdentityManager]{
+					Name: "SyncOperatorCondition",
+					Sync: func(ctx context.Context, config *v1alpha1.ZeroTrustWorkloadIdentityManager) error {
+						// Update OperatorCondition for OLM integration (best effort - don't fail reconciliation if it fails)
+						// Upgradeable condition is only set on OperatorCondition, not on ZTWIM CR
+						if err := r.updateOperatorCondition(ctx, utils.IsInCreateOnlyMode(), config.Status.Operands); err != nil {
+							r.log.Error(err, "failed to update OperatorCondition, continuing (operator may be running outside OLM)")
+						}
+						return nil
+					},
+				},
+			},
+			After: func(ctx context.Context, config *v1alpha1.ZeroTrustWorkloadIdentityManager, result reconcile.Result, err error) (reconcile.Result, error) {
+				if applyErr := status.RetrieveManager(ctx).ApplyStatus(ctx, config, status.RetrieveStatusAtGet(ctx), func() *v1alpha1.ConditionalStatus {
+					return &config.Status.ConditionalStatus
+				}); applyErr != nil {
+					r.log.Error(applyErr, "failed to update status")
+				}
+				return result, err
+			},
+		},
 	}
+}
 
-	statusMgr := status.NewManager(r.ctrlClient)
-
-	defer func() {
-		if err := statusMgr.ApplyStatus(ctx, &config, nil, func() *v1alpha1.ConditionalStatus {
-			return &config.Status.ConditionalStatus
-		}); err != nil {
-			r.log.Error(err, "failed to update status")
-		}
-	}()
+// aggregateOperands collects status from all managed operand CRs, records the
+// OperandsAvailable/Ready/CreateOnlyMode conditions on the ZTWIM CR and
+// populates the aggregated operand status list.
+func (r *ZeroTrustWorkloadIdentityManagerReconciler) aggregateOperands(ctx context.Context, config *v1alpha1.ZeroTrustWorkloadIdentityManager) error {
+	statusMgr := status.RetrieveManager(ctx)
 
 	// Aggregate status from all operand CRs
 	result := r.aggregateOperandStatus(ctx)
@@ -334,13 +400,7 @@ func (r *ZeroTrustWorkloadIdentityManagerReconciler) Reconcile(ctx context.Conte
 	createOnlyModeEnabled := utils.IsInCreateOnlyMode()
 	r.log.Info("Aggregated operand status", "allReady", result.allReady, "notCreated", result.notCreatedCount, "failed", result.failedCount, "createOnlyModeEnabled", createOnlyModeEnabled, "anyOperandExists", result.anyOperandExists)
 
-	// Update OperatorCondition for OLM integration (best effort - don't fail reconciliation if it fails)
-	// Upgradeable condition is only set on OperatorCondition, not on ZTWIM CR
-	if err := r.updateOperatorCondition(ctx, createOnlyModeEnabled, result.operandStatuses); err != nil {
-		r.log.Error(err, "failed to update OperatorCondition, continuing (operator may be running outside OLM)")
-	}
-
-	return ctrl.Result{}, nil
+	return nil
 }
 
 // operandAggregateState holds the aggregate state tracked across all operands
@@ -664,7 +724,24 @@ func (r *ZeroTrustWorkloadIdentityManagerReconciler) findOperatorCondition(ctx c
 	return nil, errors.New("OperatorCondition not found")
 }
 
+// SetupWithManager sets up the controller with the Manager. The controller is
+// wired with the controller-runtime builder directly (instead of the
+// ResourceReconciler's own SetupWithManager) so the primary watch and the
+// operand watches keep their predicates and controller name.
 func (r *ZeroTrustWorkloadIdentityManagerReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.composeOnce.Do(func() { r.composed = r.newResourceReconciler() })
+	rr := r.composed
+
+	ctx := log.IntoContext(context.Background(), r.log)
+	ctx = reconcilers.StashConfig(ctx, rr.Config)
+	ctx = reconcilers.StashOriginalConfig(ctx, rr.Config)
+	ctx = reconcilers.StashResourceType(ctx, rr.Type)
+	ctx = reconcilers.StashOriginalResourceType(ctx, rr.Type)
+
+	if err := rr.Validate(ctx); err != nil {
+		return err
+	}
+
 	// Always enqueue the "cluster" CR for reconciliation when any operand status changes
 	mapFunc := func(ctx context.Context, _ client.Object) []reconcile.Request {
 		return []reconcile.Request{
@@ -678,17 +755,18 @@ func (r *ZeroTrustWorkloadIdentityManagerReconciler) SetupWithManager(mgr ctrl.M
 
 	// Watch ZTWIM CR and all operand CRs to aggregate their status
 	// Reconcile on operand creation and status changes
-	err := ctrl.NewControllerManagedBy(mgr).
+	bldr := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.ZeroTrustWorkloadIdentityManager{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named(utils.ZeroTrustWorkloadIdentityManagerControllerName).
 		Watches(&operatorv1.OperatorCondition{}, handler.EnqueueRequestsFromMapFunc(mapFunc), builder.WithPredicates(operandStatusChangedPredicate)).
 		Watches(&v1alpha1.SpireServer{}, handler.EnqueueRequestsFromMapFunc(mapFunc), builder.WithPredicates(operandStatusChangedPredicate)).
 		Watches(&v1alpha1.SpireAgent{}, handler.EnqueueRequestsFromMapFunc(mapFunc), builder.WithPredicates(operandStatusChangedPredicate)).
 		Watches(&v1alpha1.SpiffeCSIDriver{}, handler.EnqueueRequestsFromMapFunc(mapFunc), builder.WithPredicates(operandStatusChangedPredicate)).
-		Watches(&v1alpha1.SpireOIDCDiscoveryProvider{}, handler.EnqueueRequestsFromMapFunc(mapFunc), builder.WithPredicates(operandStatusChangedPredicate)).
-		Complete(r)
-	if err != nil {
+		Watches(&v1alpha1.SpireOIDCDiscoveryProvider{}, handler.EnqueueRequestsFromMapFunc(mapFunc), builder.WithPredicates(operandStatusChangedPredicate))
+
+	if err := rr.Reconciler.SetupWithManager(ctx, mgr, bldr); err != nil {
 		return err
 	}
-	return nil
+	_, err := bldr.Build(rr)
+	return err
 }

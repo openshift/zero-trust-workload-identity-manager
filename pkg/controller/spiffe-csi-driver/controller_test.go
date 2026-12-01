@@ -9,7 +9,10 @@ import (
 	"github.com/openshift/zero-trust-workload-identity-manager/api/v1alpha1"
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/client/fakes"
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/controller/status"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -24,6 +27,7 @@ import (
 func newTestReconciler(fakeClient *fakes.FakeCustomCtrlClient) *SpiffeCsiReconciler {
 	return &SpiffeCsiReconciler{
 		ctrlClient:    fakeClient,
+		client:        fakes.NewClientAdapter(fakeClient),
 		ctx:           context.Background(),
 		log:           logr.Discard(),
 		scheme:        runtime.NewScheme(),
@@ -404,6 +408,7 @@ func TestReconcile_FullFlow(t *testing.T) {
 
 	reconciler := &SpiffeCsiReconciler{
 		ctrlClient:    fakeClient,
+		client:        fakes.NewClientAdapter(fakeClient),
 		ctx:           context.Background(),
 		log:           logr.Discard(),
 		scheme:        scheme,
@@ -692,10 +697,10 @@ func TestReconcile_AllScenarios(t *testing.T) {
 							z.UID = "test-uid"
 						}
 						return nil
-					default:
-						return errors.New("service account get error")
 					}
+					return nil
 				}
+				fc.ListReturns(errors.New("service account list error"))
 			},
 			expectError:    true,
 			checkNoRequeue: true,
@@ -710,6 +715,7 @@ func TestReconcile_AllScenarios(t *testing.T) {
 
 			reconciler := &SpiffeCsiReconciler{
 				ctrlClient:    fakeClient,
+				client:        fakes.NewClientAdapter(fakeClient),
 				ctx:           context.Background(),
 				log:           logr.Discard(),
 				scheme:        scheme,
@@ -742,201 +748,6 @@ func TestReconcile_AllScenarios(t *testing.T) {
 }
 
 // TestReconcileServiceAccount_AllScenarios tests reconcileServiceAccount scenarios
-func TestReconcileServiceAccount_AllScenarios(t *testing.T) {
-	tests := []struct {
-		name        string
-		getErr      error
-		createErr   error
-		expectError bool
-	}{
-		{
-			name:        "successful create when not found",
-			getErr:      kerrors.NewNotFound(schema.GroupResource{}, "test"),
-			createErr:   nil,
-			expectError: false,
-		},
-		{
-			name:        "create error returns error",
-			getErr:      kerrors.NewNotFound(schema.GroupResource{}, "test"),
-			createErr:   errors.New("create failed"),
-			expectError: true,
-		},
-		{
-			name:        "get error returns error",
-			getErr:      errors.New("connection error"),
-			expectError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fakeClient := &fakes.FakeCustomCtrlClient{}
-			scheme := runtime.NewScheme()
-			_ = v1alpha1.AddToScheme(scheme)
-
-			reconciler := &SpiffeCsiReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
-			}
-
-			fakeClient.GetReturns(tt.getErr)
-			if tt.createErr != nil {
-				fakeClient.CreateReturns(tt.createErr)
-			} else {
-				fakeClient.CreateReturns(nil)
-			}
-
-			driver := &v1alpha1.SpiffeCSIDriver{
-				ObjectMeta: metav1.ObjectMeta{Name: "cluster", UID: "test-uid"},
-			}
-			statusMgr := status.NewManager(fakeClient)
-
-			err := reconciler.reconcileServiceAccount(context.Background(), driver, statusMgr, false)
-
-			if tt.expectError && err == nil {
-				t.Fatal("Expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Fatalf("Expected no error but got: %v", err)
-			}
-		})
-	}
-}
-
-// TestReconcileCSIDriver_AllScenarios tests reconcileCSIDriver scenarios
-func TestReconcileCSIDriver_AllScenarios(t *testing.T) {
-	tests := []struct {
-		name        string
-		getErr      error
-		createErr   error
-		expectError bool
-	}{
-		{
-			name:        "successful create when not found",
-			getErr:      kerrors.NewNotFound(schema.GroupResource{}, "test"),
-			createErr:   nil,
-			expectError: false,
-		},
-		{
-			name:        "create error returns error",
-			getErr:      kerrors.NewNotFound(schema.GroupResource{}, "test"),
-			createErr:   errors.New("create failed"),
-			expectError: true,
-		},
-		{
-			name:        "get error returns error",
-			getErr:      errors.New("connection error"),
-			expectError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fakeClient := &fakes.FakeCustomCtrlClient{}
-			scheme := runtime.NewScheme()
-			_ = v1alpha1.AddToScheme(scheme)
-
-			reconciler := &SpiffeCsiReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
-			}
-
-			fakeClient.GetReturns(tt.getErr)
-			if tt.createErr != nil {
-				fakeClient.CreateReturns(tt.createErr)
-			} else {
-				fakeClient.CreateReturns(nil)
-			}
-
-			driver := &v1alpha1.SpiffeCSIDriver{
-				ObjectMeta: metav1.ObjectMeta{Name: "cluster", UID: "test-uid"},
-			}
-			statusMgr := status.NewManager(fakeClient)
-
-			err := reconciler.reconcileCSIDriver(context.Background(), driver, statusMgr, false)
-
-			if tt.expectError && err == nil {
-				t.Fatal("Expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Fatalf("Expected no error but got: %v", err)
-			}
-		})
-	}
-}
-
-// TestReconcilePrivilegedRoleBinding_AllScenarios tests reconcilePrivilegedRoleBinding scenarios
-func TestReconcilePrivilegedRoleBinding_AllScenarios(t *testing.T) {
-	tests := []struct {
-		name        string
-		getErr      error
-		createErr   error
-		expectError bool
-	}{
-		{
-			name:        "successful create when not found",
-			getErr:      kerrors.NewNotFound(schema.GroupResource{}, "test"),
-			createErr:   nil,
-			expectError: false,
-		},
-		{
-			name:        "create error returns error",
-			getErr:      kerrors.NewNotFound(schema.GroupResource{}, "test"),
-			createErr:   errors.New("create failed"),
-			expectError: true,
-		},
-		{
-			name:        "get error returns error",
-			getErr:      errors.New("connection error"),
-			expectError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fakeClient := &fakes.FakeCustomCtrlClient{}
-			scheme := runtime.NewScheme()
-			_ = v1alpha1.AddToScheme(scheme)
-
-			reconciler := &SpiffeCsiReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
-			}
-
-			fakeClient.GetReturns(tt.getErr)
-			if tt.createErr != nil {
-				fakeClient.CreateReturns(tt.createErr)
-			} else {
-				fakeClient.CreateReturns(nil)
-			}
-
-			driver := &v1alpha1.SpiffeCSIDriver{
-				ObjectMeta: metav1.ObjectMeta{Name: "cluster", UID: "test-uid"},
-			}
-			statusMgr := status.NewManager(fakeClient)
-
-			err := reconciler.reconcilePrivilegedRoleBinding(context.Background(), driver, statusMgr, false)
-
-			if tt.expectError && err == nil {
-				t.Fatal("Expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Fatalf("Expected no error but got: %v", err)
-			}
-		})
-	}
-}
-
-// TestHandleCreateOnlyMode_AllScenarios tests all create only mode scenarios
 func TestHandleCreateOnlyMode_AllScenarios(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -1106,112 +917,64 @@ func TestValidateCommonConfig_AllScenarios(t *testing.T) {
 	}
 }
 
-// TestReconcile_ErrorPropagation tests all error return paths in Reconcile function
+// stubCSIAndZTWIMGet stubs the operand CR and ZTWIM parent lookups for
+// Reconcile-level tests.
+func stubCSIAndZTWIMGet(fc *fakes.FakeCustomCtrlClient) {
+	fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+		switch o := obj.(type) {
+		case *v1alpha1.SpiffeCSIDriver:
+			o.Name = "cluster"
+			o.UID = "test-uid"
+			o.OwnerReferences = []metav1.OwnerReference{{
+				APIVersion: "operator.openshift.io/v1alpha1",
+				Kind:       "ZeroTrustWorkloadIdentityManager",
+				Name:       "cluster",
+				UID:        "ztwim-uid",
+			}}
+		case *v1alpha1.ZeroTrustWorkloadIdentityManager:
+			o.Name = "cluster"
+			o.UID = "ztwim-uid"
+		}
+		return nil
+	}
+}
+
+// failListOn returns a List stub failing for the given list type.
+func failListOn[T client.ObjectList](fc *fakes.FakeCustomCtrlClient, err error) {
+	fc.ListStub = func(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(T); ok {
+			return err
+		}
+		return nil
+	}
+}
+
+// TestReconcile_ErrorPropagation tests that operand child errors propagate
 func TestReconcile_ErrorPropagation(t *testing.T) {
 	tests := []struct {
 		name        string
 		setupClient func(*fakes.FakeCustomCtrlClient)
-		expectError bool
 	}{
 		{
 			name: "reconcileServiceAccount error propagates",
 			setupClient: func(fc *fakes.FakeCustomCtrlClient) {
-				callCount := 0
-				fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-					callCount++
-					switch callCount {
-					case 1:
-						if c, ok := obj.(*v1alpha1.SpiffeCSIDriver); ok {
-							c.Name = "cluster"
-							c.UID = "test-uid"
-							c.OwnerReferences = []metav1.OwnerReference{{
-								APIVersion: "operator.openshift.io/v1alpha1",
-								Kind:       "ZeroTrustWorkloadIdentityManager",
-								Name:       "cluster",
-								UID:        "ztwim-uid",
-							}}
-						}
-						return nil
-					case 2:
-						if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-							z.Name = "cluster"
-							z.UID = "ztwim-uid"
-						}
-						return nil
-					default:
-						return errors.New("service account get error")
-					}
-				}
+				stubCSIAndZTWIMGet(fc)
+				failListOn[*corev1.ServiceAccountList](fc, errors.New("service account list error"))
 			},
-			expectError: true,
 		},
 		{
 			name: "reconcileCSIDriver error propagates",
 			setupClient: func(fc *fakes.FakeCustomCtrlClient) {
-				callCount := 0
-				fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-					callCount++
-					switch callCount {
-					case 1:
-						if c, ok := obj.(*v1alpha1.SpiffeCSIDriver); ok {
-							c.Name = "cluster"
-							c.UID = "test-uid"
-							c.OwnerReferences = []metav1.OwnerReference{{
-								APIVersion: "operator.openshift.io/v1alpha1",
-								Kind:       "ZeroTrustWorkloadIdentityManager",
-								Name:       "cluster",
-								UID:        "ztwim-uid",
-							}}
-						}
-						return nil
-					case 2:
-						if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-							z.Name = "cluster"
-							z.UID = "ztwim-uid"
-						}
-						return nil
-					case 3: // ServiceAccount
-						return nil
-					default:
-						return errors.New("csidriver get error")
-					}
-				}
+				stubCSIAndZTWIMGet(fc)
+				failListOn[*storagev1.CSIDriverList](fc, errors.New("csidriver list error"))
 			},
-			expectError: true,
 		},
 		{
 			name: "reconcilePrivilegedRoleBinding error propagates",
 			setupClient: func(fc *fakes.FakeCustomCtrlClient) {
-				callCount := 0
-				fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-					callCount++
-					switch callCount {
-					case 1:
-						if c, ok := obj.(*v1alpha1.SpiffeCSIDriver); ok {
-							c.Name = "cluster"
-							c.UID = "test-uid"
-							c.OwnerReferences = []metav1.OwnerReference{{
-								APIVersion: "operator.openshift.io/v1alpha1",
-								Kind:       "ZeroTrustWorkloadIdentityManager",
-								Name:       "cluster",
-								UID:        "ztwim-uid",
-							}}
-						}
-						return nil
-					case 2:
-						if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-							z.Name = "cluster"
-							z.UID = "ztwim-uid"
-						}
-						return nil
-					case 3, 4: // ServiceAccount, CSIDriver
-						return nil
-					default:
-						return errors.New("rolebinding get error")
-					}
-				}
+				stubCSIAndZTWIMGet(fc)
+				failListOn[*rbacv1.RoleBindingList](fc, errors.New("rolebinding list error"))
 			},
-			expectError: true,
 		},
 	}
 
@@ -1223,6 +986,7 @@ func TestReconcile_ErrorPropagation(t *testing.T) {
 
 			reconciler := &SpiffeCsiReconciler{
 				ctrlClient:    fakeClient,
+				client:        fakes.NewClientAdapter(fakeClient),
 				ctx:           context.Background(),
 				log:           logr.Discard(),
 				scheme:        scheme,
@@ -1236,21 +1000,15 @@ func TestReconcile_ErrorPropagation(t *testing.T) {
 			req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
 			result, err := reconciler.Reconcile(context.Background(), req)
 
-			if tt.expectError {
-				if err == nil {
-					t.Fatal("Expected error but got nil - mutation not killed")
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("Expected no error but got: %v", err)
-				}
+			if err == nil {
+				t.Fatal("Expected error but got nil - mutation not killed")
 			}
 
 			// Verify no requeue flag set when error is returned
-			if tt.expectError && result.Requeue {
+			if result.Requeue {
 				t.Error("Expected Requeue=false when error returned")
 			}
-			if tt.expectError && result.RequeueAfter != 0 {
+			if result.RequeueAfter != 0 {
 				t.Errorf("Expected RequeueAfter=0 when error returned, got %v", result.RequeueAfter)
 			}
 		})
@@ -1266,6 +1024,7 @@ func TestReconcile_SuccessfulPath_NoRequeue(t *testing.T) {
 
 	reconciler := &SpiffeCsiReconciler{
 		ctrlClient:    fakeClient,
+		client:        fakes.NewClientAdapter(fakeClient),
 		ctx:           context.Background(),
 		log:           logr.Discard(),
 		scheme:        scheme,
@@ -1376,54 +1135,29 @@ func TestHandleCreateOnlyMode_MutationKillers(t *testing.T) {
 	}
 }
 
-// TestReconcile_SCCError_MutationKiller tests SCC reconciliation error path
-func TestReconcile_SCCError_MutationKiller(t *testing.T) {
+// TestReconcile_RoleBindingError_MutationKiller tests RoleBinding reconciliation error path
+func TestReconcile_RoleBindingError_MutationKiller(t *testing.T) {
 	fakeClient := &fakes.FakeCustomCtrlClient{}
 	scheme := runtime.NewScheme()
 	_ = v1alpha1.AddToScheme(scheme)
 
 	reconciler := &SpiffeCsiReconciler{
 		ctrlClient:    fakeClient,
+		client:        fakes.NewClientAdapter(fakeClient),
 		ctx:           context.Background(),
 		log:           logr.Discard(),
 		scheme:        scheme,
 		eventRecorder: record.NewFakeRecorder(100),
 	}
 
-	callCount := 0
-	fakeClient.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-		callCount++
-		switch callCount {
-		case 1:
-			if c, ok := obj.(*v1alpha1.SpiffeCSIDriver); ok {
-				c.Name = "cluster"
-				c.UID = "test-uid"
-				c.OwnerReferences = []metav1.OwnerReference{{
-					APIVersion: "operator.openshift.io/v1alpha1",
-					Kind:       "ZeroTrustWorkloadIdentityManager",
-					Name:       "cluster",
-					UID:        "ztwim-uid",
-				}}
-			}
-			return nil
-		case 2:
-			if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-				z.Name = "cluster"
-				z.UID = "ztwim-uid"
-			}
-			return nil
-		case 3, 4:
-			return nil
-		default:
-			return errors.New("SCC reconciliation failed")
-		}
-	}
+	stubCSIAndZTWIMGet(fakeClient)
+	failListOn[*rbacv1.RoleBindingList](fakeClient, errors.New("rolebinding reconciliation failed"))
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
 	result, err := reconciler.Reconcile(context.Background(), req)
 
 	if err == nil {
-		t.Fatal("Expected error when SCC reconciliation fails, got nil - mutant survived")
+		t.Fatal("Expected error when RoleBinding reconciliation fails, got nil - mutant survived")
 	}
 
 	if result.Requeue {
@@ -1442,40 +1176,15 @@ func TestReconcile_DaemonSetError_MutationKiller(t *testing.T) {
 
 	reconciler := &SpiffeCsiReconciler{
 		ctrlClient:    fakeClient,
+		client:        fakes.NewClientAdapter(fakeClient),
 		ctx:           context.Background(),
 		log:           logr.Discard(),
 		scheme:        scheme,
 		eventRecorder: record.NewFakeRecorder(100),
 	}
 
-	callCount := 0
-	fakeClient.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-		callCount++
-		switch callCount {
-		case 1:
-			if c, ok := obj.(*v1alpha1.SpiffeCSIDriver); ok {
-				c.Name = "cluster"
-				c.UID = "test-uid"
-				c.OwnerReferences = []metav1.OwnerReference{{
-					APIVersion: "operator.openshift.io/v1alpha1",
-					Kind:       "ZeroTrustWorkloadIdentityManager",
-					Name:       "cluster",
-					UID:        "ztwim-uid",
-				}}
-			}
-			return nil
-		case 2:
-			if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-				z.Name = "cluster"
-				z.UID = "ztwim-uid"
-			}
-			return nil
-		case 3, 4, 5:
-			return nil
-		default:
-			return errors.New("DaemonSet reconciliation failed")
-		}
-	}
+	stubCSIAndZTWIMGet(fakeClient)
+	failListOn[*appsv1.DaemonSetList](fakeClient, errors.New("daemonset reconciliation failed"))
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
 	result, err := reconciler.Reconcile(context.Background(), req)

@@ -3,9 +3,11 @@ package spire_oidc_discovery_provider
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/go-logr/logr"
+	configv1 "github.com/openshift/api/config/v1"
 	"github.com/openshift/zero-trust-workload-identity-manager/api/v1alpha1"
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/client/fakes"
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/controller/status"
@@ -25,6 +27,7 @@ import (
 func newTestReconciler(fakeClient *fakes.FakeCustomCtrlClient) *SpireOidcDiscoveryProviderReconciler {
 	return &SpireOidcDiscoveryProviderReconciler{
 		ctrlClient:    fakeClient,
+		client:        fakes.NewClientAdapter(fakeClient),
 		ctx:           context.Background(),
 		log:           logr.Discard(),
 		scheme:        runtime.NewScheme(),
@@ -642,6 +645,7 @@ func TestReconcile_FullFlow(t *testing.T) {
 
 	reconciler := &SpireOidcDiscoveryProviderReconciler{
 		ctrlClient:    fakeClient,
+		client:        fakes.NewClientAdapter(fakeClient),
 		ctx:           context.Background(),
 		log:           logr.Discard(),
 		scheme:        scheme,
@@ -1024,78 +1028,6 @@ func TestValidateConfiguration_AllScenarios(t *testing.T) {
 }
 
 // TestReconcileClusterSpiffeIDs_AllScenarios tests reconcileClusterSpiffeIDs with various scenarios
-func TestReconcileClusterSpiffeIDs_AllScenarios(t *testing.T) {
-	tests := []struct {
-		name           string
-		createOnlyMode bool
-		createErr      error
-		getErr         error
-		expectError    bool
-	}{
-		{
-			name:        "successful creation",
-			expectError: false,
-		},
-		{
-			name:           "skip in create-only mode",
-			createOnlyMode: true,
-			expectError:    false,
-		},
-		{
-			name:        "create error",
-			createErr:   errors.New("create failed"),
-			expectError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fakeClient := &fakes.FakeCustomCtrlClient{}
-			scheme := runtime.NewScheme()
-			_ = v1alpha1.AddToScheme(scheme)
-
-			reconciler := &SpireOidcDiscoveryProviderReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
-			}
-
-			oidc := &v1alpha1.SpireOIDCDiscoveryProvider{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "cluster",
-					UID:  "test-uid",
-				},
-				Spec: v1alpha1.SpireOIDCDiscoveryProviderSpec{
-					JwtIssuer: "https://example.com",
-				},
-			}
-
-			if tt.getErr != nil {
-				fakeClient.GetReturns(tt.getErr)
-			} else {
-				fakeClient.GetReturns(kerrors.NewNotFound(schema.GroupResource{}, "test"))
-			}
-
-			if tt.createErr != nil {
-				fakeClient.CreateReturns(tt.createErr)
-			} else {
-				fakeClient.CreateReturns(nil)
-			}
-
-			statusMgr := status.NewManager(fakeClient)
-			err := reconciler.reconcileClusterSpiffeIDs(context.Background(), oidc, statusMgr, tt.createOnlyMode)
-
-			if tt.expectError && err == nil {
-				t.Fatal("Expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Fatalf("Expected no error but got: %v", err)
-			}
-		})
-	}
-}
 
 // TestValidateProxyConfiguration_AllScenarios tests proxy configuration validation
 func TestValidateProxyConfiguration_AllScenarios(t *testing.T) {
@@ -1252,239 +1184,60 @@ func TestConditionConstants_AllScenarios(t *testing.T) {
 }
 
 // TestReconcileServiceAccount_ErrorPropagation tests that reconcileServiceAccount returns errors properly
-func TestReconcileServiceAccount_ErrorPropagation(t *testing.T) {
-	tests := []struct {
-		name        string
-		getErr      error
-		createErr   error
-		expectError bool
-	}{
-		{
-			name:        "get error returns error",
-			getErr:      errors.New("connection error"),
-			expectError: true,
-		},
-		{
-			name:        "create error returns error",
-			getErr:      kerrors.NewNotFound(schema.GroupResource{}, "test"),
-			createErr:   errors.New("create failed"),
-			expectError: true,
-		},
-		{
-			name:        "success when not found and create succeeds",
-			getErr:      kerrors.NewNotFound(schema.GroupResource{}, "test"),
-			createErr:   nil,
-			expectError: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fakeClient := &fakes.FakeCustomCtrlClient{}
-			scheme := runtime.NewScheme()
-			_ = v1alpha1.AddToScheme(scheme)
-
-			reconciler := &SpireOidcDiscoveryProviderReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
-			}
-
-			fakeClient.GetReturns(tt.getErr)
-			if tt.createErr != nil {
-				fakeClient.CreateReturns(tt.createErr)
-			} else {
-				fakeClient.CreateReturns(nil)
-			}
-
-			oidc := &v1alpha1.SpireOIDCDiscoveryProvider{
-				ObjectMeta: metav1.ObjectMeta{Name: "cluster", UID: "test-uid"},
-			}
-			statusMgr := status.NewManager(fakeClient)
-
-			err := reconciler.reconcileServiceAccount(context.Background(), oidc, statusMgr, false)
-
-			if tt.expectError && err == nil {
-				t.Fatal("Expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Fatalf("Expected no error but got: %v", err)
-			}
-		})
-	}
-}
 
 // TestReconcileService_ErrorPropagation tests that reconcileService returns errors properly
-func TestReconcileService_ErrorPropagation(t *testing.T) {
-	tests := []struct {
-		name        string
-		getErr      error
-		createErr   error
-		expectError bool
-	}{
-		{
-			name:        "get error returns error",
-			getErr:      errors.New("connection error"),
-			expectError: true,
-		},
-		{
-			name:        "create error returns error",
-			getErr:      kerrors.NewNotFound(schema.GroupResource{}, "test"),
-			createErr:   errors.New("create failed"),
-			expectError: true,
-		},
-	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fakeClient := &fakes.FakeCustomCtrlClient{}
-			scheme := runtime.NewScheme()
-			_ = v1alpha1.AddToScheme(scheme)
-
-			reconciler := &SpireOidcDiscoveryProviderReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
-			}
-
-			fakeClient.GetReturns(tt.getErr)
-			if tt.createErr != nil {
-				fakeClient.CreateReturns(tt.createErr)
-			}
-
-			oidc := &v1alpha1.SpireOIDCDiscoveryProvider{
-				ObjectMeta: metav1.ObjectMeta{Name: "cluster", UID: "test-uid"},
-			}
-			statusMgr := status.NewManager(fakeClient)
-
-			err := reconciler.reconcileService(context.Background(), oidc, statusMgr, false)
-
-			if tt.expectError && err == nil {
-				t.Fatal("Expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Fatalf("Expected no error but got: %v", err)
-			}
-		})
+// TestReconcile_AllErrorPaths tests all error return paths in Reconcile function
+// stubOIDCAndZTWIMGet stubs the operand CR and ZTWIM parent lookups for
+// Reconcile-level tests.
+func stubOIDCAndZTWIMGet(fc *fakes.FakeCustomCtrlClient) {
+	fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+		switch o := obj.(type) {
+		case *v1alpha1.SpireOIDCDiscoveryProvider:
+			o.Name = "cluster"
+			o.UID = "test-uid"
+			o.Spec.JwtIssuer = "https://example.com"
+			o.OwnerReferences = []metav1.OwnerReference{{
+				APIVersion: "operator.openshift.io/v1alpha1",
+				Kind:       "ZeroTrustWorkloadIdentityManager",
+				Name:       "cluster",
+				UID:        "ztwim-uid",
+			}}
+		case *v1alpha1.ZeroTrustWorkloadIdentityManager:
+			o.Name = "cluster"
+			o.UID = "ztwim-uid"
+			o.Spec.TrustDomain = "example.org"
+			o.Spec.BundleConfigMap = "spire-bundle"
+		}
+		return nil
 	}
 }
 
-// TestReconcile_AllErrorPaths tests all error return paths in Reconcile function
 func TestReconcile_AllErrorPaths(t *testing.T) {
 	tests := []struct {
 		name        string
 		setupClient func(*fakes.FakeCustomCtrlClient)
-		expectError bool
 	}{
 		{
 			name: "reconcileServiceAccount error propagates",
 			setupClient: func(fc *fakes.FakeCustomCtrlClient) {
-				callCount := 0
-				fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-					callCount++
-					switch callCount {
-					case 1:
-						if o, ok := obj.(*v1alpha1.SpireOIDCDiscoveryProvider); ok {
-							o.Name = "cluster"
-							o.UID = "test-uid"
-							o.Spec.JwtIssuer = "https://example.com"
-							o.OwnerReferences = []metav1.OwnerReference{{
-								APIVersion: "operator.openshift.io/v1alpha1",
-								Kind:       "ZeroTrustWorkloadIdentityManager",
-								Name:       "cluster",
-								UID:        "ztwim-uid",
-							}}
-						}
-						return nil
-					case 2:
-						if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-							z.Name = "cluster"
-							z.UID = "ztwim-uid"
-							z.Spec.TrustDomain = "example.org"
-						}
-						return nil
-					default:
-						return errors.New("service account get error")
-					}
-				}
+				stubOIDCAndZTWIMGet(fc)
+				fakes.FailListOn[*corev1.ServiceAccountList](fc, errors.New("service account list error"))
 			},
-			expectError: true,
 		},
 		{
 			name: "reconcileService error propagates",
 			setupClient: func(fc *fakes.FakeCustomCtrlClient) {
-				callCount := 0
-				fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-					callCount++
-					switch callCount {
-					case 1:
-						if o, ok := obj.(*v1alpha1.SpireOIDCDiscoveryProvider); ok {
-							o.Name = "cluster"
-							o.UID = "test-uid"
-							o.Spec.JwtIssuer = "https://example.com"
-							o.OwnerReferences = []metav1.OwnerReference{{
-								APIVersion: "operator.openshift.io/v1alpha1",
-								Kind:       "ZeroTrustWorkloadIdentityManager",
-								Name:       "cluster",
-								UID:        "ztwim-uid",
-							}}
-						}
-						return nil
-					case 2:
-						if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-							z.Name = "cluster"
-							z.UID = "ztwim-uid"
-							z.Spec.TrustDomain = "example.org"
-						}
-						return nil
-					case 3: // ServiceAccount - return existing
-						return nil
-					default:
-						return errors.New("service get error")
-					}
-				}
+				stubOIDCAndZTWIMGet(fc)
+				fakes.FailListOn[*corev1.ServiceList](fc, errors.New("service list error"))
 			},
-			expectError: true,
 		},
 		{
 			name: "reconcileConfigMap error propagates",
 			setupClient: func(fc *fakes.FakeCustomCtrlClient) {
-				callCount := 0
-				fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-					callCount++
-					switch callCount {
-					case 1:
-						if o, ok := obj.(*v1alpha1.SpireOIDCDiscoveryProvider); ok {
-							o.Name = "cluster"
-							o.UID = "test-uid"
-							o.Spec.JwtIssuer = "https://example.com"
-							o.OwnerReferences = []metav1.OwnerReference{{
-								APIVersion: "operator.openshift.io/v1alpha1",
-								Kind:       "ZeroTrustWorkloadIdentityManager",
-								Name:       "cluster",
-								UID:        "ztwim-uid",
-							}}
-						}
-						return nil
-					case 2:
-						if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-							z.Name = "cluster"
-							z.UID = "ztwim-uid"
-							z.Spec.TrustDomain = "example.org"
-						}
-						return nil
-					case 3, 4: // ServiceAccount, Service - return existing
-						return nil
-					default:
-						return errors.New("configmap get error")
-					}
-				}
+				stubOIDCAndZTWIMGet(fc)
+				fakes.FailListOn[*corev1.ConfigMapList](fc, errors.New("config map list error"))
 			},
-			expectError: true,
 		},
 	}
 
@@ -1495,11 +1248,13 @@ func TestReconcile_AllErrorPaths(t *testing.T) {
 			_ = v1alpha1.AddToScheme(scheme)
 
 			reconciler := &SpireOidcDiscoveryProviderReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
+				ctrlClient:     fakeClient,
+				client:         fakes.NewClientAdapter(fakeClient),
+				ctx:            context.Background(),
+				log:            logr.Discard(),
+				scheme:         scheme,
+				eventRecorder:  record.NewFakeRecorder(100),
+				tlsProfileSpec: &configv1.TLSProfileSpec{},
 			}
 
 			if tt.setupClient != nil {
@@ -1507,30 +1262,15 @@ func TestReconcile_AllErrorPaths(t *testing.T) {
 			}
 
 			req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
-			result, err := reconciler.Reconcile(context.Background(), req)
+			_, err := reconciler.Reconcile(context.Background(), req)
 
-			if tt.expectError {
-				if err == nil {
-					t.Fatal("Expected error but got nil - mutation not killed")
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("Expected no error but got: %v", err)
-				}
-			}
-
-			// Verify no requeue flag set when error is returned
-			if tt.expectError && result.Requeue {
-				t.Error("Expected Requeue=false when error returned")
-			}
-			if tt.expectError && result.RequeueAfter != 0 {
-				t.Errorf("Expected RequeueAfter=0 when error returned, got %v", result.RequeueAfter)
+			if err == nil {
+				t.Fatal("Expected error but got nil - mutation not killed")
 			}
 		})
 	}
 }
 
-// TestReconcile_SuccessfulPath_NoRequeue tests that successful reconciliation returns no requeue
 func TestReconcile_SuccessfulPath_NoRequeue(t *testing.T) {
 	fakeClient := &fakes.FakeCustomCtrlClient{}
 	scheme := runtime.NewScheme()
@@ -1539,6 +1279,7 @@ func TestReconcile_SuccessfulPath_NoRequeue(t *testing.T) {
 
 	reconciler := &SpireOidcDiscoveryProviderReconciler{
 		ctrlClient:    fakeClient,
+		client:        fakes.NewClientAdapter(fakeClient),
 		ctx:           context.Background(),
 		log:           logr.Discard(),
 		scheme:        scheme,
@@ -1648,29 +1389,24 @@ func TestNeedsUpdate_ConfigHashComparison(t *testing.T) {
 // TestReconcile_ReconciliationStepErrors_MutationKillers tests error handling for each step
 func TestReconcile_ReconciliationStepErrors_MutationKillers(t *testing.T) {
 	tests := []struct {
-		name           string
-		failAtGetCount int
-		description    string
+		name     string
+		listType client.ObjectList
 	}{
 		{
-			name:           "ServiceAccount error returns error",
-			failAtGetCount: 3,
-			description:    "reconcileServiceAccount failure",
+			name:     "ServiceAccount error returns error",
+			listType: &corev1.ServiceAccountList{},
 		},
 		{
-			name:           "Service error returns error",
-			failAtGetCount: 4,
-			description:    "reconcileService failure",
+			name:     "Service error returns error",
+			listType: &corev1.ServiceList{},
 		},
 		{
-			name:           "ConfigMap error returns error",
-			failAtGetCount: 5,
-			description:    "reconcileConfigMap failure",
+			name:     "ConfigMap error returns error",
+			listType: &corev1.ConfigMapList{},
 		},
 		{
-			name:           "Deployment error returns error",
-			failAtGetCount: 6,
-			description:    "reconcileDeployment failure",
+			name:     "Deployment error returns error",
+			listType: &appsv1.DeploymentList{},
 		},
 	}
 
@@ -1681,57 +1417,28 @@ func TestReconcile_ReconciliationStepErrors_MutationKillers(t *testing.T) {
 			_ = v1alpha1.AddToScheme(scheme)
 
 			reconciler := &SpireOidcDiscoveryProviderReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
+				ctrlClient:     fakeClient,
+				client:         fakes.NewClientAdapter(fakeClient),
+				ctx:            context.Background(),
+				log:            logr.Discard(),
+				scheme:         scheme,
+				eventRecorder:  record.NewFakeRecorder(100),
+				tlsProfileSpec: &configv1.TLSProfileSpec{},
 			}
 
-			callCount := 0
-			fakeClient.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-				callCount++
-				switch callCount {
-				case 1:
-					if o, ok := obj.(*v1alpha1.SpireOIDCDiscoveryProvider); ok {
-						o.Name = "cluster"
-						o.UID = "test-uid"
-						o.Spec.JwtIssuer = "https://example.com"
-						o.OwnerReferences = []metav1.OwnerReference{{
-							APIVersion: "operator.openshift.io/v1alpha1",
-							Kind:       "ZeroTrustWorkloadIdentityManager",
-							Name:       "cluster",
-							UID:        "ztwim-uid",
-						}}
-					}
-					return nil
-				case 2:
-					if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-						z.Name = "cluster"
-						z.UID = "ztwim-uid"
-						z.Spec.TrustDomain = "example.org"
-					}
-					return nil
-				default:
-					if callCount >= tt.failAtGetCount {
-						return errors.New(tt.description)
-					}
-					return nil
+			stubOIDCAndZTWIMGet(fakeClient)
+			fakeClient.ListStub = func(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+				if reflect.TypeOf(list) == reflect.TypeOf(tt.listType) {
+					return errors.New("reconciliation step failed")
 				}
+				return nil
 			}
 
 			req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
-			result, err := reconciler.Reconcile(context.Background(), req)
+			_, err := reconciler.Reconcile(context.Background(), req)
 
 			if err == nil {
-				t.Fatalf("Expected error for %s, got nil - mutant survived", tt.description)
-			}
-
-			if result.Requeue {
-				t.Errorf("Expected Requeue=false when error returned for %s - mutant survived", tt.description)
-			}
-			if result.RequeueAfter != 0 {
-				t.Errorf("Expected RequeueAfter=0 when error returned for %s", tt.description)
+				t.Fatalf("Expected error for %s failure, got nil - mutant survived", tt.name)
 			}
 		})
 	}

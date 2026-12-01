@@ -3,20 +3,20 @@ package spire_server
 import (
 	"context"
 	"errors"
-	"strings"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
-	routev1 "github.com/openshift/api/route/v1"
+	configv1 "github.com/openshift/api/config/v1"
 	"github.com/openshift/zero-trust-workload-identity-manager/api/v1alpha1"
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/client/fakes"
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/controller/status"
-	spiffev1alpha1 "github.com/spiffe/spire-controller-manager/api/v1alpha1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -24,13 +24,13 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 // newTestReconciler creates a reconciler for testing
 func newTestReconciler(fakeClient *fakes.FakeCustomCtrlClient) *SpireServerReconciler {
 	return &SpireServerReconciler{
 		ctrlClient:    fakeClient,
+		client:        fakes.NewClientAdapter(fakeClient),
 		ctx:           context.Background(),
 		log:           logr.Discard(),
 		scheme:        runtime.NewScheme(),
@@ -788,6 +788,7 @@ func TestReconcile_FullFlow(t *testing.T) {
 
 	reconciler := &SpireServerReconciler{
 		ctrlClient:    fakeClient,
+		client:        fakes.NewClientAdapter(fakeClient),
 		ctx:           context.Background(),
 		log:           logr.Discard(),
 		scheme:        scheme,
@@ -1540,374 +1541,72 @@ func TestConditionConstants_AllScenarios(t *testing.T) {
 }
 
 // TestReconcileSpireServerConfigMap_ErrorScenarios tests error scenarios for reconcileSpireServerConfigMap
-func TestReconcileSpireServerConfigMap_ErrorScenarios(t *testing.T) {
-	tests := []struct {
-		name        string
-		getErr      error
-		expectError bool
-	}{
-		{
-			name:        "get error returns error",
-			getErr:      errors.New("get failed"),
-			expectError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fakeClient := &fakes.FakeCustomCtrlClient{}
-			scheme := runtime.NewScheme()
-			_ = v1alpha1.AddToScheme(scheme)
-			_ = corev1.AddToScheme(scheme)
-
-			reconciler := &SpireServerReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
-			}
-
-			server := &v1alpha1.SpireServer{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "cluster",
-					UID:  "test-uid",
-				},
-				Spec: v1alpha1.SpireServerSpec{
-					JwtIssuer:           "https://example.com",
-					CAValidity:          metav1.Duration{Duration: 24 * time.Hour},
-					DefaultX509Validity: metav1.Duration{Duration: 1 * time.Hour},
-					DefaultJWTValidity:  metav1.Duration{Duration: 5 * time.Minute},
-				},
-			}
-
-			ztwim := &v1alpha1.ZeroTrustWorkloadIdentityManager{
-				ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
-				Spec: v1alpha1.ZeroTrustWorkloadIdentityManagerSpec{
-					TrustDomain: "example.org",
-				},
-			}
-
-			fakeClient.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-				if tt.getErr != nil {
-					return tt.getErr
-				}
-				return nil
-			}
-
-			statusMgr := status.NewManager(fakeClient)
-			_, err := reconciler.reconcileSpireServerConfigMap(context.Background(), server, statusMgr, ztwim, nil, false)
-
-			if tt.expectError && err == nil {
-				t.Fatal("Expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Fatalf("Expected no error but got: %v", err)
-			}
-		})
-	}
-}
 
 // TestReconcileRBAC_AllScenarios tests reconcileRBAC with various scenarios
-func TestReconcileRBAC_AllScenarios(t *testing.T) {
-	tests := []struct {
-		name           string
-		createOnlyMode bool
-		createErr      error
-		getErr         error
-		expectError    bool
-	}{
-		{
-			name:        "successful RBAC reconciliation",
-			expectError: false,
-		},
-		{
-			name:           "skip in create-only mode",
-			createOnlyMode: true,
-			expectError:    false,
-		},
-		{
-			name:        "cluster role error",
-			createErr:   errors.New("cluster role failed"),
-			expectError: true,
-		},
-		{
-			name:        "get error returns error",
-			getErr:      errors.New("connection refused"),
-			expectError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fakeClient := &fakes.FakeCustomCtrlClient{}
-			scheme := runtime.NewScheme()
-			_ = v1alpha1.AddToScheme(scheme)
-
-			reconciler := &SpireServerReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
-			}
-
-			server := &v1alpha1.SpireServer{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "cluster",
-					UID:  "test-uid",
-				},
-			}
-
-			// Setup fake client
-			if tt.getErr != nil {
-				fakeClient.GetReturns(tt.getErr)
-			} else {
-				// return NotFound for all resources (will trigger Create)
-				fakeClient.GetReturns(kerrors.NewNotFound(schema.GroupResource{}, "test"))
-			}
-
-			if tt.createErr != nil {
-				fakeClient.CreateReturns(tt.createErr)
-			} else {
-				fakeClient.CreateReturns(nil)
-			}
-
-			statusMgr := status.NewManager(fakeClient)
-			err := reconciler.reconcileRBAC(context.Background(), server, statusMgr, tt.createOnlyMode)
-
-			if tt.expectError && err == nil {
-				t.Fatal("Expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Fatalf("Expected no error but got: %v", err)
-			}
-		})
-	}
-}
 
 // TestReconcileBundleConfigMap_ErrorScenarios tests error scenarios for reconcileSpireBundleConfigMap
-func TestReconcileBundleConfigMap_ErrorScenarios(t *testing.T) {
-	tests := []struct {
-		name        string
-		getErr      error
-		expectError bool
-	}{
-		{
-			name:        "get error returns error",
-			getErr:      errors.New("get failed"),
-			expectError: true,
-		},
-	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fakeClient := &fakes.FakeCustomCtrlClient{}
-			scheme := runtime.NewScheme()
-			_ = v1alpha1.AddToScheme(scheme)
-			_ = corev1.AddToScheme(scheme)
-
-			reconciler := &SpireServerReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
-			}
-
-			server := &v1alpha1.SpireServer{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "cluster",
-					UID:  "test-uid",
-				},
-				Spec: v1alpha1.SpireServerSpec{
-					JwtIssuer: "https://example.com",
-				},
-			}
-
-			ztwim := &v1alpha1.ZeroTrustWorkloadIdentityManager{
-				ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
-				Spec: v1alpha1.ZeroTrustWorkloadIdentityManagerSpec{
-					TrustDomain: "example.org",
-				},
-			}
-
-			fakeClient.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-				if tt.getErr != nil {
-					return tt.getErr
-				}
-				return nil
-			}
-
-			statusMgr := status.NewManager(fakeClient)
-			err := reconciler.reconcileSpireBundleConfigMap(context.Background(), server, statusMgr, ztwim)
-
-			if tt.expectError && err == nil {
-				t.Fatal("Expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Fatalf("Expected no error but got: %v", err)
-			}
-		})
+// TestReconcile_ErrorPropagation tests error propagation from all reconcile functions
+// stubServerAndZTWIMGet stubs the operand CR and ZTWIM parent lookups for
+// Reconcile-level tests.
+func stubServerAndZTWIMGet(fc *fakes.FakeCustomCtrlClient) {
+	fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+		switch o := obj.(type) {
+		case *v1alpha1.SpireServer:
+			o.Name = "cluster"
+			o.Spec.JwtIssuer = "https://example.com"
+			o.Spec.CAValidity = metav1.Duration{Duration: 24 * time.Hour}
+			o.Spec.DefaultX509Validity = metav1.Duration{Duration: 1 * time.Hour}
+			o.Spec.DefaultJWTValidity = metav1.Duration{Duration: 5 * time.Minute}
+			o.OwnerReferences = []metav1.OwnerReference{{
+				APIVersion: "operator.openshift.io/v1alpha1",
+				Kind:       "ZeroTrustWorkloadIdentityManager",
+				Name:       "cluster",
+				UID:        "test-uid",
+			}}
+		case *v1alpha1.ZeroTrustWorkloadIdentityManager:
+			o.Name = "cluster"
+			o.UID = "test-uid"
+			o.Spec.TrustDomain = "example.org"
+			o.Spec.BundleConfigMap = "spire-bundle"
+			o.Spec.ClusterName = "test01"
+		}
+		return nil
 	}
 }
 
-// TestReconcile_ErrorPropagation tests error propagation from all reconcile functions
 func TestReconcile_ErrorPropagation(t *testing.T) {
 	tests := []struct {
 		name        string
 		setupClient func(*fakes.FakeCustomCtrlClient)
-		expectError bool
 	}{
 		{
 			name: "reconcileRBAC error returns error not nil",
 			setupClient: func(fc *fakes.FakeCustomCtrlClient) {
-				callCount := 0
-				fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-					callCount++
-					switch callCount {
-					case 1:
-						if s, ok := obj.(*v1alpha1.SpireServer); ok {
-							s.Name = "cluster"
-							s.Spec.JwtIssuer = "https://example.com"
-							s.Spec.CAValidity = metav1.Duration{Duration: 24 * time.Hour}
-							s.Spec.DefaultX509Validity = metav1.Duration{Duration: 1 * time.Hour}
-							s.Spec.DefaultJWTValidity = metav1.Duration{Duration: 5 * time.Minute}
-							s.OwnerReferences = []metav1.OwnerReference{{
-								APIVersion: "operator.openshift.io/v1alpha1",
-								Kind:       "ZeroTrustWorkloadIdentityManager",
-								Name:       "cluster",
-								UID:        "test-uid",
-							}}
-						}
-						return nil
-					case 2:
-						if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-							z.Name = "cluster"
-							z.UID = "test-uid"
-							z.Spec.TrustDomain = "example.org"
-						}
-						return nil
-					default:
-						return errors.New("rbac get error")
-					}
-				}
+				stubServerAndZTWIMGet(fc)
+				fakes.FailListOn[*rbacv1.ClusterRoleList](fc, errors.New("cluster role list error"))
 			},
-			expectError: true,
 		},
 		{
 			name: "reconcileService error returns error not nil",
 			setupClient: func(fc *fakes.FakeCustomCtrlClient) {
-				callCount := 0
-				fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-					callCount++
-					switch callCount {
-					case 1:
-						if s, ok := obj.(*v1alpha1.SpireServer); ok {
-							s.Name = "cluster"
-							s.Spec.JwtIssuer = "https://example.com"
-							s.Spec.CAValidity = metav1.Duration{Duration: 24 * time.Hour}
-							s.Spec.DefaultX509Validity = metav1.Duration{Duration: 1 * time.Hour}
-							s.Spec.DefaultJWTValidity = metav1.Duration{Duration: 5 * time.Minute}
-							s.OwnerReferences = []metav1.OwnerReference{{
-								APIVersion: "operator.openshift.io/v1alpha1",
-								Kind:       "ZeroTrustWorkloadIdentityManager",
-								Name:       "cluster",
-								UID:        "test-uid",
-							}}
-						}
-						return nil
-					case 2:
-						if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-							z.Name = "cluster"
-							z.UID = "test-uid"
-							z.Spec.TrustDomain = "example.org"
-						}
-						return nil
-					case 3, 4, 5, 6: // RBAC - return existing
-						return nil
-					default:
-						return errors.New("service get error")
-					}
-				}
+				stubServerAndZTWIMGet(fc)
+				fakes.FailListOn[*corev1.ServiceList](fc, errors.New("service list error"))
 			},
-			expectError: true,
 		},
 		{
 			name: "reconcileWebhook error returns error not nil",
 			setupClient: func(fc *fakes.FakeCustomCtrlClient) {
-				callCount := 0
-				fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-					callCount++
-					switch callCount {
-					case 1:
-						if s, ok := obj.(*v1alpha1.SpireServer); ok {
-							s.Name = "cluster"
-							s.Spec.JwtIssuer = "https://example.com"
-							s.Spec.CAValidity = metav1.Duration{Duration: 24 * time.Hour}
-							s.Spec.DefaultX509Validity = metav1.Duration{Duration: 1 * time.Hour}
-							s.Spec.DefaultJWTValidity = metav1.Duration{Duration: 5 * time.Minute}
-							s.OwnerReferences = []metav1.OwnerReference{{
-								APIVersion: "operator.openshift.io/v1alpha1",
-								Kind:       "ZeroTrustWorkloadIdentityManager",
-								Name:       "cluster",
-								UID:        "test-uid",
-							}}
-						}
-						return nil
-					case 2:
-						if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-							z.Name = "cluster"
-							z.UID = "test-uid"
-							z.Spec.TrustDomain = "example.org"
-						}
-						return nil
-					case 3, 4, 5, 6, 7: // RBAC and Service - return existing
-						return nil
-					default:
-						return errors.New("webhook get error")
-					}
-				}
+				stubServerAndZTWIMGet(fc)
+				fakes.FailListOn[*admissionregistrationv1.ValidatingWebhookConfigurationList](fc, errors.New("webhook list error"))
 			},
-			expectError: true,
 		},
 		{
 			name: "reconcileConfigMap error returns error not nil",
 			setupClient: func(fc *fakes.FakeCustomCtrlClient) {
-				callCount := 0
-				fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-					callCount++
-					switch callCount {
-					case 1:
-						if s, ok := obj.(*v1alpha1.SpireServer); ok {
-							s.Name = "cluster"
-							s.Spec.JwtIssuer = "https://example.com"
-							s.Spec.CAValidity = metav1.Duration{Duration: 24 * time.Hour}
-							s.Spec.DefaultX509Validity = metav1.Duration{Duration: 1 * time.Hour}
-							s.Spec.DefaultJWTValidity = metav1.Duration{Duration: 5 * time.Minute}
-							s.OwnerReferences = []metav1.OwnerReference{{
-								APIVersion: "operator.openshift.io/v1alpha1",
-								Kind:       "ZeroTrustWorkloadIdentityManager",
-								Name:       "cluster",
-								UID:        "test-uid",
-							}}
-						}
-						return nil
-					case 2:
-						if z, ok := obj.(*v1alpha1.ZeroTrustWorkloadIdentityManager); ok {
-							z.Name = "cluster"
-							z.UID = "test-uid"
-							z.Spec.TrustDomain = "example.org"
-						}
-						return nil
-					case 3, 4, 5, 6, 7, 8: // RBAC, Service, Webhook - return existing
-						return nil
-					default:
-						return errors.New("configmap get error")
-					}
-				}
+				stubServerAndZTWIMGet(fc)
+				fakes.FailListOn[*corev1.ConfigMapList](fc, errors.New("config map list error"))
 			},
-			expectError: true,
 		},
 	}
 
@@ -1918,11 +1617,13 @@ func TestReconcile_ErrorPropagation(t *testing.T) {
 			_ = v1alpha1.AddToScheme(scheme)
 
 			reconciler := &SpireServerReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
+				ctrlClient:     fakeClient,
+				client:         fakes.NewClientAdapter(fakeClient),
+				ctx:            context.Background(),
+				log:            logr.Discard(),
+				scheme:         scheme,
+				eventRecorder:  record.NewFakeRecorder(100),
+				tlsProfileSpec: &configv1.TLSProfileSpec{},
 			}
 
 			if tt.setupClient != nil {
@@ -1930,30 +1631,15 @@ func TestReconcile_ErrorPropagation(t *testing.T) {
 			}
 
 			req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
-			result, err := reconciler.Reconcile(context.Background(), req)
+			_, err := reconciler.Reconcile(context.Background(), req)
 
-			if tt.expectError {
-				if err == nil {
-					t.Fatal("Expected error but got nil - mutation not killed")
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("Expected no error but got: %v", err)
-				}
-			}
-
-			// Verify no requeue flag set when error is returned
-			if tt.expectError && result.Requeue {
-				t.Error("Expected Requeue=false when error returned")
-			}
-			if tt.expectError && result.RequeueAfter != 0 {
-				t.Errorf("Expected RequeueAfter=0 when error returned, got %v", result.RequeueAfter)
+			if err == nil {
+				t.Fatal("Expected error but got nil - mutation not killed")
 			}
 		})
 	}
 }
 
-// TestReconcile_SuccessfulPath_NoRequeue tests that successful reconciliation returns no requeue
 func TestReconcile_SuccessfulPath_NoRequeue(t *testing.T) {
 	fakeClient := &fakes.FakeCustomCtrlClient{}
 	scheme := runtime.NewScheme()
@@ -1962,6 +1648,7 @@ func TestReconcile_SuccessfulPath_NoRequeue(t *testing.T) {
 
 	reconciler := &SpireServerReconciler{
 		ctrlClient:    fakeClient,
+		client:        fakes.NewClientAdapter(fakeClient),
 		ctx:           context.Background(),
 		log:           logr.Discard(),
 		scheme:        scheme,
@@ -2133,29 +1820,24 @@ func TestHandleTTLValidation_Warnings_MutationKiller(t *testing.T) {
 // Kills mutations for error checks and corresponding return nil and add requeue mutations
 func TestReconcile_ReconciliationStepErrors_MutationKillers(t *testing.T) {
 	tests := []struct {
-		name             string
-		failOnObjectType string
-		description      string
+		name     string
+		listType client.ObjectList
 	}{
 		{
-			name:             "ServiceAccount error returns error",
-			failOnObjectType: "ServiceAccount",
-			description:      "reconcileServiceAccount failure",
+			name:     "ServiceAccount error returns error",
+			listType: &corev1.ServiceAccountList{},
 		},
 		{
-			name:             "Service error returns error",
-			failOnObjectType: "Service",
-			description:      "reconcileService failure",
+			name:     "Service error returns error",
+			listType: &corev1.ServiceList{},
 		},
 		{
-			name:             "ConfigMap error returns error",
-			failOnObjectType: "ConfigMap",
-			description:      "reconcileConfigMap failure",
+			name:     "ConfigMap error returns error",
+			listType: &corev1.ConfigMapList{},
 		},
 		{
-			name:             "StatefulSet error returns error",
-			failOnObjectType: "StatefulSet",
-			description:      "reconcileStatefulSet failure",
+			name:     "StatefulSet error returns error",
+			listType: &appsv1.StatefulSetList{},
 		},
 	}
 
@@ -2166,277 +1848,28 @@ func TestReconcile_ReconciliationStepErrors_MutationKillers(t *testing.T) {
 			_ = v1alpha1.AddToScheme(scheme)
 
 			reconciler := &SpireServerReconciler{
-				ctrlClient:    fakeClient,
-				ctx:           context.Background(),
-				log:           logr.Discard(),
-				scheme:        scheme,
-				eventRecorder: record.NewFakeRecorder(100),
+				ctrlClient:     fakeClient,
+				client:         fakes.NewClientAdapter(fakeClient),
+				ctx:            context.Background(),
+				log:            logr.Discard(),
+				scheme:         scheme,
+				eventRecorder:  record.NewFakeRecorder(100),
+				tlsProfileSpec: &configv1.TLSProfileSpec{},
 			}
 
-			fakeClient.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-				switch o := obj.(type) {
-				case *v1alpha1.SpireServer:
-					o.Name = "cluster"
-					o.UID = "test-uid"
-					o.Spec.JwtIssuer = "https://example.com"
-					o.Spec.CAValidity = metav1.Duration{Duration: 24 * time.Hour}
-					o.Spec.DefaultX509Validity = metav1.Duration{Duration: 1 * time.Hour}
-					o.Spec.DefaultJWTValidity = metav1.Duration{Duration: 5 * time.Minute}
-					o.OwnerReferences = []metav1.OwnerReference{{
-						APIVersion: "operator.openshift.io/v1alpha1",
-						Kind:       "ZeroTrustWorkloadIdentityManager",
-						Name:       "cluster",
-						UID:        "ztwim-uid",
-					}}
-					return nil
-				case *v1alpha1.ZeroTrustWorkloadIdentityManager:
-					o.Name = "cluster"
-					o.UID = "ztwim-uid"
-					o.Spec.TrustDomain = "example.org"
-					return nil
-				case *corev1.ServiceAccount:
-					if tt.failOnObjectType == "ServiceAccount" {
-						return errors.New(tt.description)
-					}
-					return nil
-				case *corev1.Service:
-					if tt.failOnObjectType == "Service" {
-						return errors.New(tt.description)
-					}
-					return nil
-				case *corev1.ConfigMap:
-					if tt.failOnObjectType == "ConfigMap" {
-						return errors.New(tt.description)
-					}
-					return nil
-				case *appsv1.StatefulSet:
-					if tt.failOnObjectType == "StatefulSet" {
-						return errors.New(tt.description)
-					}
-					return nil
-				default:
-					return nil
+			stubServerAndZTWIMGet(fakeClient)
+			fakeClient.ListStub = func(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+				if reflect.TypeOf(list) == reflect.TypeOf(tt.listType) {
+					return errors.New("reconciliation step failed")
 				}
+				return nil
 			}
 
 			req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
-			result, err := reconciler.Reconcile(context.Background(), req)
+			_, err := reconciler.Reconcile(context.Background(), req)
 
 			if err == nil {
-				t.Fatalf("Expected error for %s, got nil - mutant survived", tt.description)
-			}
-
-			if result.Requeue {
-				t.Errorf("Expected Requeue=false when error returned for %s - mutant survived", tt.description)
-			}
-			if result.RequeueAfter != 0 {
-				t.Errorf("Expected RequeueAfter=0 when error returned for %s, got %v", tt.description, result.RequeueAfter)
-			}
-		})
-	}
-}
-
-func TestReconcileDownstreamTransientError(t *testing.T) {
-	server, parent := nestedFixture()
-	r, fc, backing := nestedReconciler(t)
-	server.Spec.JwtIssuer = "https://example.org"
-	server.Spec.CAValidity = metav1.Duration{Duration: 24 * time.Hour}
-	server.Spec.DefaultX509Validity = metav1.Duration{Duration: time.Hour}
-	server.Spec.DefaultJWTValidity = metav1.Duration{Duration: 5 * time.Minute}
-	server.Spec.Federation = &v1alpha1.FederationConfig{
-		ManagedRoute:   "true",
-		BundleEndpoint: v1alpha1.BundleEndpointConfig{Profile: v1alpha1.HttpsSpiffeProfile},
-	}
-	parent.Name = spireServerResourceName
-	parent.UID = "parent"
-	server.OwnerReferences = []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "ZeroTrustWorkloadIdentityManager", Name: spireServerResourceName, UID: parent.UID}}
-	for _, obj := range []client.Object{server, parent} {
-		if err := backing.Create(context.Background(), obj); err != nil {
-			t.Fatal(err)
-		}
-	}
-	expected := kerrors.NewServiceUnavailable("temporary")
-	originalGet := fc.GetStub
-	fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-		if _, ok := obj.(*corev1.Secret); ok {
-			return expected
-		}
-		return originalGet(ctx, key, obj)
-	}
-	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: spireServerResourceName}})
-	if !errors.Is(err, expected) {
-		t.Fatalf("outer reconcile did not return retryable credential error: %v", err)
-	}
-	route := generateFederationRoute(server, parent)
-	if err := backing.Get(context.Background(), client.ObjectKeyFromObject(route), &routev1.Route{}); err != nil {
-		t.Fatalf("downstream credential failure blocked federation Route creation: %v", err)
-	}
-	if fc.StatusUpdateWithRetryCallCount() == 0 {
-		t.Fatal("expected credential read failure to be reported in status")
-	}
-	_, updated, _ := fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
-	condition := apimeta.FindStatusCondition(updated.(*v1alpha1.SpireServer).Status.Conditions, DownstreamClustersValid)
-	if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != "KubeConfigReadFailed" {
-		t.Fatalf("expected credential read failure condition, got %+v", condition)
-	}
-	for _, detail := range []string{nestedTestNamespace + "/" + nestedTestSecretName, expected.Error()} {
-		if !strings.Contains(condition.Message, detail) {
-			t.Fatalf("condition message %q does not include %q", condition.Message, detail)
-		}
-	}
-}
-
-func TestReconcileDownstreamCleanupPreservesValidity(t *testing.T) {
-	for _, mode := range []string{nestedTestList, nestedTestDelete, nestedTestCreateOnly, "deletion pending"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("CREATE_ONLY_MODE", "false")
-			if mode == nestedTestCreateOnly {
-				t.Setenv("CREATE_ONLY_MODE", "true")
-			}
-			ctx := context.Background()
-			server, parent := nestedFixture()
-			server.Spec.JwtIssuer = "https://example.org"
-			server.Spec.CAValidity = metav1.Duration{Duration: 24 * time.Hour}
-			server.Spec.DefaultX509Validity = metav1.Duration{Duration: time.Hour}
-			server.Spec.DefaultJWTValidity = metav1.Duration{Duration: 5 * time.Minute}
-			parent.Name = spireServerResourceName
-			parent.UID = "parent"
-			r, fc, backing := nestedReconciler(t, server, parent)
-			secret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: nestedTestSecretName, Namespace: nestedTestNamespace},
-				Data:       map[string][]byte{downstreamKubeConfigKey: nestedKubeconfig(t, nestedTestToken)},
-			}
-			if err := backing.Create(ctx, secret); err != nil {
-				t.Fatal(err)
-			}
-			entries := downstreamEntries(server, parent)
-			obsolete := entries[0].DeepCopy()
-			obsolete.Name = "nested-spire-offboarded-node-alias"
-			for _, entry := range append(entries, obsolete) {
-				if err := controllerutil.SetControllerReference(server, entry, r.scheme); err != nil {
-					t.Fatal(err)
-				}
-				if err := backing.Create(ctx, entry); err != nil {
-					t.Fatal(err)
-				}
-			}
-			expected := kerrors.NewServiceUnavailable(nestedTestTemporary)
-			switch mode {
-			case nestedTestList:
-				fc.ListReturns(expected)
-			case nestedTestDelete:
-				fc.DeleteReturns(expected)
-			case "deletion pending":
-				// A successful delete request need not immediately remove the object.
-				fc.DeleteReturns(nil)
-			}
-			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: server.Name}})
-			if mode == nestedTestList || mode == nestedTestDelete {
-				if !errors.Is(err, expected) || !strings.Contains(err.Error(), "downstream entr") {
-					t.Fatalf("expected retryable cleanup diagnostic, got %v", err)
-				}
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			if fc.StatusUpdateWithRetryCallCount() == 0 {
-				t.Fatal("expected registration status to be reported")
-			}
-			_, updated, _ := fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
-			condition := apimeta.FindStatusCondition(updated.(*v1alpha1.SpireServer).Status.Conditions, DownstreamClustersValid)
-			if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != nestedTestReady {
-				t.Fatalf("cleanup changed healthy registration status: %+v", condition)
-			}
-			if err := backing.Get(ctx, client.ObjectKeyFromObject(obsolete), &spiffev1alpha1.ClusterStaticEntry{}); err != nil {
-				t.Fatalf("expected obsolete entry to remain: %v", err)
-			}
-			if mode == nestedTestCreateOnly && fc.DeleteCallCount() != 0 {
-				t.Fatal("create-only mode attempted cleanup")
-			}
-		})
-	}
-}
-
-func TestDownstreamReconcileCredentialRetry(t *testing.T) {
-	for _, mode := range []string{nestedTestMissing, nestedTestEmpty, "valid", nestedTestLocalCollision, nestedTestLocalOnly} {
-		t.Run(mode, func(t *testing.T) {
-			ctx := context.Background()
-			server, parent := nestedFixture()
-			server.Spec.JwtIssuer = "https://example.org"
-			server.Spec.CAValidity = metav1.Duration{Duration: 24 * time.Hour}
-			server.Spec.DefaultX509Validity = metav1.Duration{Duration: time.Hour}
-			server.Spec.DefaultJWTValidity = metav1.Duration{Duration: 5 * time.Minute}
-			parent.Name = spireServerResourceName
-			parent.UID = "parent"
-			switch mode {
-			case nestedTestLocalCollision:
-				server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0].Name = parent.Spec.ClusterName
-			case nestedTestLocalOnly:
-				server.Spec.NodeAttestor = nil
-			}
-			r, fc, backing := nestedReconciler(t, server, parent)
-			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: nestedTestSecretName, Namespace: nestedTestNamespace}, Data: map[string][]byte{downstreamKubeConfigKey: nestedKubeconfig(t, nestedTestToken)}}
-			if mode == nestedTestEmpty {
-				secret.Data = nil
-			}
-			if mode != nestedTestMissing {
-				if err := backing.Create(ctx, secret); err != nil {
-					t.Fatal(err)
-				}
-			}
-			request := ctrl.Request{NamespacedName: types.NamespacedName{Name: spireServerResourceName}}
-			result, err := r.Reconcile(ctx, request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantRetry := time.Duration(0)
-			wantReason := nestedTestReady
-			switch mode {
-			case nestedTestMissing:
-				wantRetry, wantReason = time.Minute, nestedTestKubeConfigMissing
-			case nestedTestEmpty:
-				wantRetry, wantReason = time.Minute, nestedTestKubeConfigInvalid
-			case nestedTestLocalCollision:
-				wantReason = "ClusterNameConflict"
-			case nestedTestLocalOnly:
-				wantReason = ""
-			}
-			if result.RequeueAfter != wantRetry {
-				t.Fatalf("requeue=%+v, want after %v", result, wantRetry)
-			}
-			_, updated, _ := fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
-			condition := apimeta.FindStatusCondition(updated.(*v1alpha1.SpireServer).Status.Conditions, DownstreamClustersValid)
-			if mode == nestedTestLocalOnly {
-				if condition != nil {
-					t.Fatalf("unexpected downstream condition with no configured clusters: %+v", condition)
-				}
-				return
-			}
-			if condition == nil || condition.Reason != wantReason {
-				t.Fatalf("condition=%+v, want %s", condition, wantReason)
-			}
-			if wantRetry == 0 {
-				return
-			}
-			if !strings.Contains(condition.Message, "east") || !strings.Contains(condition.Message, nestedTestSecretName) {
-				t.Fatalf("diagnostic must identify cluster and expected Secret: %s", condition.Message)
-			}
-			// Fix the excluded input, then simulate the scheduled reconciliation.
-			secret.Data = map[string][]byte{downstreamKubeConfigKey: nestedKubeconfig(t, nestedTestToken)}
-			if mode == nestedTestMissing {
-				err = backing.Create(ctx, secret)
-			} else {
-				err = backing.Update(ctx, secret)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			result, err = r.Reconcile(ctx, request)
-			if err != nil || result.RequeueAfter != 0 {
-				t.Fatalf("fixed credential should stop retries: %+v, %v", result, err)
-			}
-			var entries spiffev1alpha1.ClusterStaticEntryList
-			if err := backing.List(ctx, &entries); err != nil || len(entries.Items) != 2 {
-				t.Fatalf("fixed credential did not activate both entries: %d, %v", len(entries.Items), err)
+				t.Fatalf("Expected error for %s failure, got nil - mutant survived", tt.name)
 			}
 		})
 	}

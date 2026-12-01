@@ -26,6 +26,7 @@ import (
 func newTestReconciler(fakeClient *fakes.FakeCustomCtrlClient) *ZeroTrustWorkloadIdentityManagerReconciler {
 	return &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                runtime.NewScheme(),
@@ -1380,6 +1381,7 @@ func TestGetOperandStatus_AllConditionStates(t *testing.T) {
 
 			reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 				ctrlClient:            fakeClient,
+				client:                fakes.NewClientAdapter(fakeClient),
 				ctx:                   context.Background(),
 				log:                   logr.Discard(),
 				scheme:                scheme,
@@ -1550,6 +1552,7 @@ func TestAggregateOperandStatus_AllNotFound(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -1596,6 +1599,7 @@ func TestAggregateOperandStatus_AllReady(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -1662,6 +1666,7 @@ func TestAggregateOperandStatus_MixedStates(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -1727,6 +1732,7 @@ func TestAggregateOperandStatus_WithCreateOnlyMode(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -1784,6 +1790,7 @@ func TestGetSpireServerStatus_Ready(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -1819,6 +1826,7 @@ func TestGetSpireServerStatus_NotFound(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -1849,6 +1857,7 @@ func TestGetSpireServerStatus_GetError(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -1876,6 +1885,7 @@ func TestGetSpireServerStatus_NoConditions(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -1909,6 +1919,7 @@ func TestGetSpireAgentStatus_Ready(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -1944,6 +1955,7 @@ func TestGetSpiffeCSIDriverStatus_Ready(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -1979,6 +1991,7 @@ func TestGetSpireOIDCDiscoveryProviderStatus_Ready(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -2014,6 +2027,7 @@ func TestGetSpireServerStatus_NotReady(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -2049,6 +2063,7 @@ func TestGetSpireServerStatus_ReadyConditionNil(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -2085,6 +2100,7 @@ func TestReconcile_AllOperandsReady(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -2142,6 +2158,7 @@ func TestReconcile_SomeOperandsNotCreated(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -2184,6 +2201,7 @@ func TestReconcile_SomeOperandsFailed(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -2239,6 +2257,7 @@ func TestReconcile_WithCreateOnlyMode(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -2543,6 +2562,7 @@ func TestReconcile_OperandConditionBranches(t *testing.T) {
 
 			reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 				ctrlClient:            fakeClient,
+				client:                fakes.NewClientAdapter(fakeClient),
 				ctx:                   context.Background(),
 				log:                   logr.Discard(),
 				scheme:                scheme,
@@ -2577,6 +2597,7 @@ func TestAggregateOperandStatus(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -2657,6 +2678,7 @@ func TestReconcile_SuccessfulPath_NoRequeue(t *testing.T) {
 
 	reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 		ctrlClient:            fakeClient,
+		client:                fakes.NewClientAdapter(fakeClient),
 		ctx:                   context.Background(),
 		log:                   logr.Discard(),
 		scheme:                scheme,
@@ -2887,6 +2909,7 @@ func TestReconcile_UpdateOperatorConditionError(t *testing.T) {
 
 			reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 				ctrlClient:            fakeClient,
+				client:                fakes.NewClientAdapter(fakeClient),
 				ctx:                   context.Background(),
 				log:                   logr.Discard(),
 				scheme:                scheme,
@@ -3241,6 +3264,7 @@ func TestReconcile_ProgressingBranch(t *testing.T) {
 
 			reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 				ctrlClient:            fakeClient,
+				client:                fakes.NewClientAdapter(fakeClient),
 				ctx:                   context.Background(),
 				log:                   logr.Discard(),
 				scheme:                scheme,
@@ -3419,6 +3443,7 @@ func TestReconcile_ClassificationBranches(t *testing.T) {
 
 			reconciler := &ZeroTrustWorkloadIdentityManagerReconciler{
 				ctrlClient:            fakeClient,
+				client:                fakes.NewClientAdapter(fakeClient),
 				ctx:                   context.Background(),
 				log:                   logr.Discard(),
 				scheme:                scheme,
