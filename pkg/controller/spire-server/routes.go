@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	routev1 "github.com/openshift/api/route/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -134,29 +133,6 @@ func routeNeedsUpdate(current, desired *routev1.Route) bool {
 	return !equality.Semantic.DeepEqual(current.Spec, desired.Spec) || !equality.Semantic.DeepEqual(current.Labels, desired.Labels)
 }
 
-func routeAdmitted(route *routev1.Route) bool {
-	for _, ingress := range route.Status.Ingress {
-		for _, condition := range ingress.Conditions {
-			if condition.Type == routev1.RouteAdmitted && condition.Status == corev1.ConditionTrue {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func setManagedGRPCRouteStatusFromRoute(route *routev1.Route, statusMgr *status.Manager) {
-	if routeAdmitted(route) {
-		statusMgr.AddCondition(ManagedGRPCRouteAvailable, "RouteAdmitted",
-			"gRPC endpoint route admitted",
-			metav1.ConditionTrue)
-		return
-	}
-	statusMgr.AddCondition(ManagedGRPCRouteAvailable, "RouteNotAdmitted",
-		"gRPC endpoint route is not admitted",
-		metav1.ConditionFalse)
-}
-
 // reconcileRoute creates/updates route when managedRoute is enabled else sets status to disabled
 func (r *SpireServerReconciler) reconcileRoute(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager, ztwim *v1alpha1.ZeroTrustWorkloadIdentityManager, createOnlyMode bool) error {
 	// Check if federation is configured
@@ -277,7 +253,9 @@ func (r *SpireServerReconciler) reconcileManagedGRPCRoute(ctx context.Context, s
 				return err
 			}
 
-			setManagedGRPCRouteStatusFromRoute(route, statusMgr)
+			statusMgr.AddCondition(ManagedGRPCRouteAvailable, "RouteCreated",
+				"gRPC endpoint route created",
+				metav1.ConditionTrue)
 			r.log.Info("Created gRPC endpoint route", "Namespace", route.Namespace, "Name", route.Name)
 			return nil
 		}
@@ -292,7 +270,6 @@ func (r *SpireServerReconciler) reconcileManagedGRPCRoute(ctx context.Context, s
 	if routeNeedsUpdate(&existingRoute, route) {
 		if createOnlyMode {
 			r.log.Info("Skipping gRPC endpoint route update due to create-only mode")
-			setManagedGRPCRouteStatusFromRoute(&existingRoute, statusMgr)
 			return nil
 		}
 
@@ -313,13 +290,18 @@ func (r *SpireServerReconciler) reconcileManagedGRPCRoute(ctx context.Context, s
 			return err
 		}
 
-		existingRoute.Spec = route.Spec
-		existingRoute.Labels = route.Labels
-		setManagedGRPCRouteStatusFromRoute(&existingRoute, statusMgr)
+		statusMgr.AddCondition(ManagedGRPCRouteAvailable, "RouteUpdated",
+			"gRPC endpoint route updated",
+			metav1.ConditionTrue)
 		r.log.Info("Updated gRPC endpoint route", "Namespace", route.Namespace, "Name", route.Name)
 		return nil
 	}
 
-	setManagedGRPCRouteStatusFromRoute(&existingRoute, statusMgr)
+	existingCondition := apimeta.FindStatusCondition(server.Status.ConditionalStatus.Conditions, ManagedGRPCRouteAvailable)
+	if existingCondition == nil || existingCondition.Status != metav1.ConditionTrue {
+		statusMgr.AddCondition(ManagedGRPCRouteAvailable, "RouteReady",
+			"gRPC endpoint route is ready",
+			metav1.ConditionTrue)
+	}
 	return nil
 }

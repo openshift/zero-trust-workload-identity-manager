@@ -93,14 +93,6 @@ func TestSetReadyCondition(t *testing.T) {
 			expectedReason: v1alpha1.ReasonInProgress,
 		},
 		{
-			name: "gRPC managed route not admitted - Progressing",
-			existingConditions: map[string]Condition{
-				"ManagedGRPCRouteAvailable": {Type: "ManagedGRPCRouteAvailable", Status: metav1.ConditionFalse, Reason: "RouteNotAdmitted", Message: "gRPC endpoint route is not admitted"},
-			},
-			expectedStatus: metav1.ConditionFalse,
-			expectedReason: v1alpha1.ReasonInProgress,
-		},
-		{
 			name: "gRPC managed route creation failed - Failed",
 			existingConditions: map[string]Condition{
 				"ManagedGRPCRouteAvailable": {Type: "ManagedGRPCRouteAvailable", Status: metav1.ConditionFalse, Reason: "RouteCreationFailed", Message: "failed to create route"},

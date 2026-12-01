@@ -71,13 +71,12 @@ func (m *Manager) SetReadyCondition() {
 		"StatefulSetNotReady": true,
 		"DaemonSetNotReady":   true,
 		"DeploymentNotReady":  true,
-		"RouteNotAdmitted":    true,
 	}
 
 	for condType, cond := range m.conditions {
 		// Skip conditions that don't indicate operational health.
-		// Note: ManagedGRPCRouteAvailable is omitted when spec.managedRoute is false
-		// (RemoveCondition); when present and False, it contributes to Ready like other conditions.
+		// ManagedGRPCRouteAvailable is omitted when spec.managedRoute is false (RemoveCondition);
+		// when present and False, it contributes to Ready like other conditions.
 		if condType == v1alpha1.Ready || condType == v1alpha1.Degraded || condType == utils.CreateOnlyModeStatusType {
 			continue
 		}
