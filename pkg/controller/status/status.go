@@ -29,6 +29,31 @@ type conditionEntry struct {
 	skipReadiness bool
 }
 
+type managerStashKey struct{}
+type statusAtGetStashKey struct{}
+
+// StashManager stashes the per-reconcile status manager and the operand
+// status snapshot taken right after the resource was fetched on the context,
+// so that composed sub-reconcilers can record conditions and the final status
+// application can detect changes.
+func StashManager(ctx context.Context, mgr *Manager, statusAtGet any) context.Context {
+	ctx = context.WithValue(ctx, managerStashKey{}, mgr)
+	return context.WithValue(ctx, statusAtGetStashKey{}, statusAtGet)
+}
+
+// RetrieveManager returns the status manager stashed for the current
+// reconciliation.
+func RetrieveManager(ctx context.Context) *Manager {
+	mgr, _ := ctx.Value(managerStashKey{}).(*Manager)
+	return mgr
+}
+
+// RetrieveStatusAtGet returns the operand status snapshot stashed for the
+// current reconciliation, or nil when there is none.
+func RetrieveStatusAtGet(ctx context.Context) any {
+	return ctx.Value(statusAtGetStashKey{})
+}
+
 // Manager handles status updates for operand resources
 type Manager struct {
 	customClient customClient.CustomCtrlClient
