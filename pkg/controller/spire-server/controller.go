@@ -199,9 +199,20 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
+	if err := r.reconcileManagedGRPCRoute(ctx, &server, statusMgr, &ztwim, createOnlyMode); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if err := r.reconcileNetworkPolicies(ctx, &server, createOnlyMode); err != nil {
+		statusMgr.AddCondition(v1alpha1.Ready, v1alpha1.ReasonFailed,
+			fmt.Sprintf("NetworkPolicy reconcile failed: %v", err),
+			metav1.ConditionFalse)
+		return ctrl.Result{}, err
+	}
+
 	bundleReady, err := r.readUpstreamTrustBundle(ctx, &server, statusMgr)
 	if err != nil || !bundleReady {
-		return ctrl.Result{}, err
+		return ctrl.Result{RequeueAfter: time.Minute}, err
 	}
 
 	upstreamConfigHash, err := r.reconcileUpstreamAgentConfigMap(ctx, &server, &ztwim, createOnlyMode)
@@ -232,18 +243,6 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if err := r.reconcileUpstreamAgentAvailability(ctx, &server, statusMgr, expected); err != nil {
 			return ctrl.Result{}, err
 		}
-	}
-
-	// Reconcile gRPC endpoint Route if configured
-	if err := r.reconcileManagedGRPCRoute(ctx, &server, statusMgr, &ztwim, createOnlyMode); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if err := r.reconcileNetworkPolicies(ctx, &server, createOnlyMode); err != nil {
-		statusMgr.AddCondition(v1alpha1.Ready, v1alpha1.ReasonFailed,
-			fmt.Sprintf("NetworkPolicy reconcile failed: %v", err),
-			metav1.ConditionFalse)
-		return ctrl.Result{}, err
 	}
 
 	// If any downstream cluster was excluded due to a missing or empty kubeconfig
@@ -455,7 +454,7 @@ func (r *SpireServerReconciler) readUpstreamTrustBundle(ctx context.Context, ser
 			statusMgr.AddCondition(UpstreamAgentAvailable, "TrustBundleMissing", fmt.Sprintf("Secret %s/%s not found", utils.GetOperatorNamespace(), name), metav1.ConditionFalse)
 			return false, nil
 		}
-		statusMgr.AddCondition(UpstreamAgentAvailable, "UpstreamAgentNotReady", "Unable to read upstream trust bundle Secret", metav1.ConditionFalse)
+		statusMgr.AddCondition(UpstreamAgentAvailable, "UpstreamAgentNotReady", fmt.Sprintf("Unable to read upstream trust bundle Secret %s/%s: %v", utils.GetOperatorNamespace(), name, err), metav1.ConditionFalse)
 		return false, err
 	}
 	bundle := secret.Data[upstreamAgentBundleKey]
