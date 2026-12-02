@@ -1649,6 +1649,12 @@ func expectedIngressSpec(selector string) networkingv1.NetworkPolicySpec {
 				},
 				Ports: tcpPolicyPorts(8081),
 			},
+			{
+				From: []networkingv1.NetworkPolicyPeer{
+					namespacePeer("policy-group.network.openshift.io/ingress", ""),
+				},
+				Ports: tcpPolicyPorts(8081),
+			},
 			{Ports: tcpPolicyPorts(9443)},
 			{From: monitoring, Ports: tcpPolicyPorts(9402, 8082)},
 		}

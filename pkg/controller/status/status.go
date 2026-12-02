@@ -3,6 +3,7 @@ package status
 import (
 	"context"
 	"fmt"
+	"sort"
 
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/controller/utils"
 	appsv1 "k8s.io/api/apps/v1"
@@ -31,8 +32,8 @@ type conditionEntry struct {
 
 // Manager handles status updates for operand resources
 type Manager struct {
-	customClient customClient.CustomCtrlClient
-	conditions   map[string]conditionEntry
+	customClient      customClient.CustomCtrlClient
+	conditions        map[string]conditionEntry
 	removedConditions map[string]struct{}
 }
 
@@ -93,12 +94,19 @@ func (m *Manager) SetReadyCondition() {
 
 	// Reasons that indicate normal progress (not actual failures)
 	progressingReasons := map[string]bool{
-		"StatefulSetNotReady": true,
-		"DaemonSetNotReady":   true,
-		"DeploymentNotReady":  true,
+		"StatefulSetNotReady":   true,
+		"DaemonSetNotReady":     true,
+		"DeploymentNotReady":    true,
+		"UpstreamAgentNotReady": true, // nested SPIRE sidecar starting / rolling out
 	}
 
-	for condType, cond := range m.conditions {
+	conditionTypes := make([]string, 0, len(m.conditions))
+	for conditionType := range m.conditions {
+		conditionTypes = append(conditionTypes, conditionType)
+	}
+	sort.Strings(conditionTypes)
+	for _, condType := range conditionTypes {
+		cond := m.conditions[condType]
 		// Check for False conditions other than Ready, Degraded, CreateOnlyMode, and informational conditions.
 		// CreateOnlyMode=False simply means create-only mode is disabled.
 		if cond.skipReadiness || condType == v1alpha1.Ready ||
@@ -177,6 +185,7 @@ func (m *Manager) ApplyStatus(ctx context.Context, obj client.Object, statusAtGe
 	if statusAtGet != nil {
 		operandStatusChanged = !equality.Semantic.DeepEqual(statusAtGet, operandStatus(obj))
 	}
+
 	if conditionsChanged || operandStatusChanged {
 		if err := m.customClient.StatusUpdateWithRetry(ctx, obj); err != nil {
 			return fmt.Errorf("failed to update status: %w", err)
