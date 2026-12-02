@@ -49,6 +49,7 @@ const (
 	RBACAvailable                    = "RBACAvailable"
 	ValidatingWebhookAvailable       = "ValidatingWebhookAvailable"
 	RouteAvailable                   = "RouteAvailable"
+	ManagedGRPCRouteAvailable        = "ManagedGRPCRouteAvailable"
 )
 
 // SpireServerReconciler reconciles a SpireServer object
@@ -187,6 +188,11 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	// reconcile Route if enabled
 	if err := r.reconcileRoute(ctx, &server, statusMgr, &ztwim, createOnlyMode); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// Reconcile gRPC endpoint Route if configured
+	if err := r.reconcileManagedGRPCRoute(ctx, &server, statusMgr, &ztwim, createOnlyMode); err != nil {
 		return ctrl.Result{}, err
 	}
 

@@ -9,6 +9,7 @@ import (
 	"github.com/openshift/zero-trust-workload-identity-manager/api/v1alpha1"
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/client/fakes"
 	appsv1 "k8s.io/api/apps/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/pointer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -29,7 +30,7 @@ func TestAddCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mgr := &Manager{conditions: make(map[string]Condition)}
+			mgr := NewManager(nil)
 			mgr.AddCondition(tt.conditionType, tt.reason, tt.message, tt.status)
 
 			cond, exists := mgr.conditions[tt.conditionType]
@@ -111,7 +112,10 @@ func TestSetReadyCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mgr := &Manager{conditions: tt.existingConditions}
+			mgr := NewManager(nil)
+			for _, cond := range tt.existingConditions {
+				mgr.AddCondition(cond.Type, cond.Reason, cond.Message, cond.Status)
+			}
 			mgr.SetReadyCondition()
 
 			readyCond, exists := mgr.conditions[v1alpha1.Ready]
@@ -125,6 +129,46 @@ func TestSetReadyCondition(t *testing.T) {
 				t.Errorf("Expected reason %s, got %s", tt.expectedReason, readyCond.Reason)
 			}
 		})
+	}
+}
+
+func TestRouteFailureReplacesInformationalCondition(t *testing.T) {
+	mgr := NewManager(nil)
+	mgr.AddInformationalCondition("RouteAvailable", "FederationRouteDisabled",
+		"Federation managed route disabled", metav1.ConditionFalse)
+	mgr.AddCondition("RouteAvailable", v1alpha1.ReasonResourceConflict,
+		"Route name already in use", metav1.ConditionFalse)
+	mgr.SetReadyCondition()
+
+	route := mgr.conditions["RouteAvailable"]
+	if route.Status != metav1.ConditionFalse || route.Reason != v1alpha1.ReasonResourceConflict {
+		t.Fatalf("expected RouteAvailable=False / ResourceConflict, got %+v", route)
+	}
+	ready := mgr.conditions[v1alpha1.Ready]
+	if ready.Status != metav1.ConditionFalse || ready.Reason != v1alpha1.ReasonFailed ||
+		ready.Message != "RouteAvailable: Route name already in use" {
+		t.Fatalf("expected Ready=False / Failed with the Route conflict, got %+v", ready)
+	}
+}
+
+func TestDisabledRouteDuringStatefulSetRollout(t *testing.T) {
+	mgr := NewManager(&fakes.FakeCustomCtrlClient{})
+	mgr.AddInformationalCondition("RouteAvailable", "FederationRouteDisabled",
+		"Federation managed route disabled", metav1.ConditionFalse)
+	mgr.AddCondition("StatefulSetAvailable", "StatefulSetNotReady",
+		"StatefulSet has 0/1 replicas ready", metav1.ConditionFalse)
+	server := &v1alpha1.SpireServer{}
+	statusAtGet := server.Status.DeepCopy()
+	if err := mgr.ApplyStatus(context.Background(), server, statusAtGet, func() *v1alpha1.ConditionalStatus {
+		return &server.Status.ConditionalStatus
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := apimeta.FindStatusCondition(server.Status.Conditions, v1alpha1.Ready)
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "Progressing" ||
+		ready.Message != "StatefulSetAvailable: StatefulSet has 0/1 replicas ready" {
+		t.Fatalf("expected Ready=False / Progressing with the StatefulSet rollout, got %+v", ready)
 	}
 }
 
