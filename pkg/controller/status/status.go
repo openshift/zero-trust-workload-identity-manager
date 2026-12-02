@@ -33,6 +33,7 @@ type conditionEntry struct {
 type Manager struct {
 	customClient customClient.CustomCtrlClient
 	conditions   map[string]conditionEntry
+	removedConditions map[string]struct{}
 }
 
 // NewManager creates a new status manager
@@ -45,6 +46,7 @@ func NewManager(customClient customClient.CustomCtrlClient) *Manager {
 
 // AddCondition adds or updates a condition
 func (m *Manager) AddCondition(conditionType, reason, message string, status metav1.ConditionStatus) {
+	delete(m.removedConditions, conditionType)
 	m.setCondition(conditionType, reason, message, status, false)
 }
 
@@ -66,7 +68,23 @@ func (m *Manager) setCondition(conditionType, reason, message string, status met
 	}
 }
 
-// SetReadyCondition sets Ready from operand health conditions, distinguishing rollouts from failures.
+// RemoveCondition schedules removal of a condition from the persisted status.
+func (m *Manager) RemoveCondition(conditionType string) {
+	delete(m.conditions, conditionType)
+	if m.removedConditions == nil {
+		m.removedConditions = make(map[string]struct{})
+	}
+	m.removedConditions[conditionType] = struct{}{}
+}
+
+// HasCondition reports whether a condition type was recorded this reconcile.
+func (m *Manager) HasCondition(conditionType string) bool {
+	_, ok := m.conditions[conditionType]
+	return ok
+}
+
+// SetReadyCondition sets the Ready condition based on all other conditions
+// Distinguishes between "Progressing" (normal startup/rollout) and "Failed" (actual errors)
 func (m *Manager) SetReadyCondition() {
 	hasProgressing := false
 	hasFailure := false
@@ -129,6 +147,9 @@ func (m *Manager) ApplyStatus(ctx context.Context, obj client.Object, statusAtGe
 
 	if status.Conditions == nil {
 		status.Conditions = []metav1.Condition{}
+	}
+	for conditionType := range m.removedConditions {
+		apimeta.RemoveStatusCondition(&status.Conditions, conditionType)
 	}
 
 	// Only auto-set Ready condition if it hasn't been manually set
