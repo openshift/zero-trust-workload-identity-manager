@@ -55,7 +55,13 @@ const (
 	RouteAvailable                   = "RouteAvailable"
 )
 
-const federationRouteName = "spire-server-federation"
+const (
+	federationRouteName                 = "spire-server-federation"
+	spireServerServiceName              = "spire-server"
+	spireControllerManagerServiceName   = "spire-controller-manager-webhook"
+	spireServerConfigMapName            = "spire-server"
+	spireControllerManagerConfigMapName = "spire-controller-manager"
+)
 
 // ztwimStasher passes the fetched parent CR between the sub-reconcilers of a
 // single request.
@@ -182,6 +188,7 @@ func (r *SpireServerReconciler) newResourceReconciler() *reconcilers.ResourceRec
 						return getSpireServerService(&server.Spec), nil
 					},
 					Harmonize:   operand.HarmonizeService,
+					OurChild:    operand.ByName[*v1alpha1.SpireServer, *corev1.Service](spireServerServiceName),
 					ListOptions: operand.InOperatorNamespace[*v1alpha1.SpireServer],
 				}),
 				operand.Child(&corev1.Service{}, &corev1.ServiceList{}, &operand.ChildSpec[*v1alpha1.SpireServer, *corev1.Service]{
@@ -192,6 +199,7 @@ func (r *SpireServerReconciler) newResourceReconciler() *reconcilers.ResourceRec
 						return getSpireControllerManagerWebhookService(server.Spec.Labels), nil
 					},
 					Harmonize:   operand.HarmonizeService,
+					OurChild:    operand.ByName[*v1alpha1.SpireServer, *corev1.Service](spireControllerManagerServiceName),
 					ListOptions: operand.InOperatorNamespace[*v1alpha1.SpireServer],
 				}),
 				operand.ChildSet(&rbacv1.ClusterRole{}, &rbacv1.ClusterRoleList{}, &operand.ChildSetSpec[*v1alpha1.SpireServer, *rbacv1.ClusterRole]{
@@ -282,6 +290,7 @@ func (r *SpireServerReconciler) newResourceReconciler() *reconcilers.ResourceRec
 						return generateSpireServerConfigMap(&server.Spec, ztwimStasher.RetrieveOrDie(ctx), r.tlsProfileSpec)
 					},
 					NeedsUpdate: operand.ConfigMapNeedsUpdate(utils.SpireServerConfigKey),
+					OurChild:    operand.ByName[*v1alpha1.SpireServer, *corev1.ConfigMap](spireServerConfigMapName),
 					ListOptions: operand.InOperatorNamespace[*v1alpha1.SpireServer],
 				}),
 				operand.Child(&corev1.ConfigMap{}, &corev1.ConfigMapList{}, &operand.ChildSpec[*v1alpha1.SpireServer, *corev1.ConfigMap]{
@@ -296,6 +305,7 @@ func (r *SpireServerReconciler) newResourceReconciler() *reconcilers.ResourceRec
 						return generateControllerManagerConfigMap(configYAML), nil
 					},
 					NeedsUpdate: operand.ConfigMapNeedsUpdate(utils.SpireControllerManagerConfigKey),
+					OurChild:    operand.ByName[*v1alpha1.SpireServer, *corev1.ConfigMap](spireControllerManagerConfigMapName),
 					ListOptions: operand.InOperatorNamespace[*v1alpha1.SpireServer],
 				}),
 				operand.Child(&corev1.ConfigMap{}, &corev1.ConfigMapList{}, &operand.ChildSpec[*v1alpha1.SpireServer, *corev1.ConfigMap]{
@@ -309,6 +319,12 @@ func (r *SpireServerReconciler) newResourceReconciler() *reconcilers.ResourceRec
 						// contents; only the existence of the ConfigMap is
 						// guaranteed here
 						return generateSpireBundleConfigMap(&server.Spec, ztwimStasher.RetrieveOrDie(ctx))
+					},
+					// the bundle ConfigMap is named by the ZTWIM spec; it is the
+					// only managed ConfigMap that is neither of the two
+					// fixed-name configuration ConfigMaps
+					OurChild: func(resource *v1alpha1.SpireServer, child *corev1.ConfigMap) bool {
+						return child.GetName() != spireServerConfigMapName && child.GetName() != spireControllerManagerConfigMapName
 					},
 					ListOptions: operand.InOperatorNamespace[*v1alpha1.SpireServer],
 				}),
