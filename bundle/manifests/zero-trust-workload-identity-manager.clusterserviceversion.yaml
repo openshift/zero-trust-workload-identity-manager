@@ -211,7 +211,7 @@ metadata:
     capabilities: Basic Install
     console.openshift.io/disable-operand-delete: "true"
     containerImage: openshift.io/zero-trust-workload-identity-manager
-    createdAt: "2026-12-01T06:18:14Z"
+    createdAt: "2026-12-03T07:25:25Z"
     features.operators.openshift.io/cnf: "false"
     features.operators.openshift.io/cni: "false"
     features.operators.openshift.io/csi: "true"
@@ -458,23 +458,12 @@ spec:
           - networkpolicies
           verbs:
           - create
-          - list
-          - watch
-        - apiGroups:
-          - networking.k8s.io
-          resourceNames:
-          - ztwim-sys-spire-agent-egress-allow-all
-          - ztwim-sys-spire-agent-ingress
-          - ztwim-sys-spire-oidc-discovery-provider-ingress
-          - ztwim-sys-spire-server-egress-allow-all
-          - ztwim-sys-spire-server-federation-ingress
-          - ztwim-sys-spire-server-ingress
-          resources:
-          - networkpolicies
-          verbs:
           - delete
           - get
+          - list
+          - patch
           - update
+          - watch
         - apiGroups:
           - operator.openshift.io
           resourceNames:
