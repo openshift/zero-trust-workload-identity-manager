@@ -420,6 +420,30 @@ func TestFederationIngressNetworkPolicy_RouterPeerSelector(t *testing.T) {
 	t.Fatal("expected federation ingress NP to allow from policy-group.network.openshift.io/ingress")
 }
 
+func TestServerIngressNetworkPolicy_ManagedRouteRouterPeer(t *testing.T) {
+	t.Setenv("OPERATOR_NAMESPACE", "zero-trust-workload-identity-manager")
+	np := networkPolicyFromAsset(spireServerBaselineNetworkPolicyAssets[0], nil)
+	for _, rule := range np.Spec.Ingress {
+		hasRouter := false
+		hasGRPC := false
+		for _, peer := range rule.From {
+			if peer.NamespaceSelector != nil &&
+				peer.NamespaceSelector.MatchLabels["policy-group.network.openshift.io/ingress"] == "" {
+				hasRouter = true
+			}
+		}
+		for _, port := range rule.Ports {
+			if port.Port != nil && port.Port.IntValue() == 8081 {
+				hasGRPC = true
+			}
+		}
+		if hasRouter && hasGRPC {
+			return
+		}
+	}
+	t.Fatal("expected spire-server ingress NP to allow router → gRPC :8081 for managedRoute")
+}
+
 func TestReconcileNetworkPolicies_FederationCreateOnlySkipsDelete(t *testing.T) {
 	t.Setenv("OPERATOR_NAMESPACE", "zero-trust-workload-identity-manager")
 

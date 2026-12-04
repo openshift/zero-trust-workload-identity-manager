@@ -94,6 +94,22 @@ func TestSetReadyCondition(t *testing.T) {
 			expectedReason: v1alpha1.ReasonInProgress,
 		},
 		{
+			name: "Upstream agent sidecar starting - Progressing",
+			existingConditions: map[string]Condition{
+				"UpstreamAgentAvailable": {Type: "UpstreamAgentAvailable", Status: metav1.ConditionFalse, Reason: "UpstreamAgentNotReady", Message: "Waiting for the current upstream agent pod to become ready"},
+			},
+			expectedStatus: metav1.ConditionFalse,
+			expectedReason: v1alpha1.ReasonInProgress,
+		},
+		{
+			name: "Trust bundle missing - Failed",
+			existingConditions: map[string]Condition{
+				"UpstreamAgentAvailable": {Type: "UpstreamAgentAvailable", Status: metav1.ConditionFalse, Reason: "TrustBundleMissing", Message: "Secret zero-trust-workload-identity-manager/hub-trust-bundle not found"},
+			},
+			expectedStatus: metav1.ConditionFalse,
+			expectedReason: v1alpha1.ReasonFailed,
+		},
+		{
 			name: "Failure takes precedence over progressing",
 			existingConditions: map[string]Condition{
 				"StatefulSetAvailable": {Type: "StatefulSetAvailable", Status: metav1.ConditionFalse, Reason: "StatefulSetNotReady", Message: "StatefulSet has 0/1 replicas ready"},
@@ -968,5 +984,48 @@ func TestGetStatefulSetStatusMessage_AllScenarios(t *testing.T) {
 				t.Errorf("Expected message to contain '%s', got '%s'", tt.expectedContain, msg)
 			}
 		})
+	}
+}
+
+func TestReadyMessageIsStable(t *testing.T) {
+	fake := &fakes.FakeCustomCtrlClient{}
+	server := &v1alpha1.SpireServer{}
+	for i := 0; i < 20; i++ {
+		manager := NewManager(fake)
+		manager.AddCondition("B", "Failure", "second", metav1.ConditionFalse)
+		manager.AddCondition("A", "Failure", "first", metav1.ConditionFalse)
+		if err := manager.ApplyStatus(context.Background(), server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fake.StatusUpdateWithRetryCallCount() != 1 {
+		t.Fatal("condition iteration causes status write churn")
+	}
+	ready := apimeta.FindStatusCondition(server.Status.Conditions, v1alpha1.Ready)
+	if ready == nil || ready.Message != "A: first" {
+		t.Fatalf("Ready message not stable, got %+v", ready)
+	}
+}
+
+// SPIRE-766: removing UpstreamAgentAvailable must not drop unrelated conditions.
+func TestRemoveConditionUpstreamAgentAvailable(t *testing.T) {
+	fake := &fakes.FakeCustomCtrlClient{}
+	server := &v1alpha1.SpireServer{}
+	server.Status.Conditions = []metav1.Condition{
+		{Type: "UpstreamAgentAvailable", Status: metav1.ConditionFalse, Reason: "TrustBundleMissing"},
+		{Type: "StatefulSetAvailable", Status: metav1.ConditionTrue, Reason: "StatefulSetReady"},
+	}
+	manager := NewManager(fake)
+	manager.RemoveCondition("UpstreamAgentAvailable")
+	if err := manager.ApplyStatus(context.Background(), server, nil, func() *v1alpha1.ConditionalStatus {
+		return &server.Status.ConditionalStatus
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if apimeta.FindStatusCondition(server.Status.Conditions, "UpstreamAgentAvailable") != nil {
+		t.Fatal("removed condition remains")
+	}
+	if apimeta.FindStatusCondition(server.Status.Conditions, "StatefulSetAvailable") == nil {
+		t.Fatal("unrelated condition was dropped")
 	}
 }
