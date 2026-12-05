@@ -1150,7 +1150,13 @@ func AssertOperandNetworkPolicy(
 			networkPolicyProbeLabel:  "true",
 		}, []string{"sleep", "3600"})
 		expectHTTP200(ctx, OperatorNamespace, "np-server-client", "http://"+listenerIP+":8080/")
-		expectHTTP200(ctx, OperatorNamespace, "np-server-client", "https://kubernetes.default.svc.cluster.local/readyz")
+		// Verify egress to the Kubernetes API server via TCP. A full HTTPS
+		// check is not used because busybox's wget cannot negotiate
+		// FIPS-compliant cipher suites on FIPS-enabled clusters.
+		By("Verifying TCP egress to Kubernetes API server")
+		Eventually(func() error {
+			return dialFromPod(ctx, OperatorNamespace, "np-server-client", "kubernetes.default.svc.cluster.local", 443)
+		}).WithTimeout(DefaultTimeout).WithPolling(ShortInterval).Should(Succeed(), "spire-server should reach Kubernetes API")
 	case "SpireAgent":
 		assertAllowAllEgress(ctx, clientset, agentEgressPolicyName, "spire-agent")
 		listenerNS := createProbeNamespace(ctx, clientset)
