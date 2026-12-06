@@ -1187,7 +1187,13 @@ func AssertOperandNetworkPolicy(
 		verifyAllowed := destinationTCPHealthCheck(ctx, clientset, oidcPod, allowedNamespace, "np-oidc-allowed-client", 8443)
 		url := discoveryIssuer + "/.well-known/openid-configuration"
 		By("Checking the same client can read OIDC discovery through the Route")
-		body := expectHTTP200(ctx, listenerNS, "np-listener", url)
+		var body string
+		Eventually(func() error {
+			var err error
+			body, err = httpsGet(ctx, clientset, url)
+			return err
+		}).WithTimeout(DefaultTimeout).WithPolling(ShortInterval).Should(Succeed(),
+			"OIDC discovery endpoint should be reachable through the Route")
 		var discovery struct {
 			Issuer string `json:"issuer"`
 		}
@@ -1195,7 +1201,11 @@ func AssertOperandNetworkPolicy(
 		Expect(discovery.Issuer).To(Equal(discoveryIssuer))
 		By("Checking direct TCP 8443 is blocked while allowed-client and Route access remain available")
 		expectTCPBlocked(ctx, listenerNS, "np-listener", oidcIP, 8443, verifyAllowed)
-		expectHTTP200(ctx, listenerNS, "np-listener", url)
+		Eventually(func() error {
+			_, err := httpsGet(ctx, clientset, url)
+			return err
+		}).WithTimeout(DefaultTimeout).WithPolling(ShortInterval).Should(Succeed(),
+			"OIDC Route should remain reachable after TCP block")
 
 	default:
 		Fail(fmt.Sprintf("unsupported operand kind %q", tc.Kind))
@@ -1896,4 +1906,47 @@ func wgetFromPod(ctx context.Context, namespace, pod, url string) (string, strin
 	return ExecInPod(ctx, namespace, pod, probeContainerName, []string{
 		"wget", "-S", "-O", "-", "-T", "10", url,
 	})
+}
+
+// httpsGet fetches a URL using Go's net/http client with the cluster's
+// ingress CA for TLS verification. This avoids busybox wget's TLS
+// limitation on FIPS-enabled clusters where its cipher suites are
+// rejected by the server.
+func httpsGet(ctx context.Context, clientset kubernetes.Interface, url string) (string, error) {
+	ca, err := clientset.CoreV1().ConfigMaps("openshift-config-managed").Get(
+		ctx, "default-ingress-cert", metav1.GetOptions{},
+	)
+	if err != nil {
+		return "", fmt.Errorf("failed to get ingress CA: %w", err)
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return "", fmt.Errorf("failed to load system cert pool: %w", err)
+	}
+	if !roots.AppendCertsFromPEM([]byte(ca.Data["ca-bundle.crt"])) {
+		return "", fmt.Errorf("failed to parse ingress CA bundle")
+	}
+	transport := &http.Transport{
+		Proxy:           http.ProxyFromEnvironment,
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+	}
+	defer transport.CloseIdleConnections()
+	httpClient := &http.Client{Transport: transport, Timeout: 15 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET %s returned HTTP %d", url, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	if err != nil {
+		return "", err
+	}
+	return string(body), nil
 }
