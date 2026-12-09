@@ -82,7 +82,13 @@ func classifyOperandState(operand v1alpha1.OperandStatus, readyCondition *metav1
 			return operandProgressing
 		// Failed states - map known failure reasons to failed
 		case v1alpha1.ReasonFailed,
-			OperandStateUnhealthy:
+			OperandStateUnhealthy,
+			v1alpha1.ReasonResourceConflict,
+			utils.CreateOnlyModeStatusType,
+			"EntryReconcileFailed",
+			"UpstreamAgentConfigMapReconcileFailed":
+			// Direct Ready failures must not be mistaken for startup progress
+			// because an API error or resource name contains "not found" or "initial".
 			return operandFailed
 		// Ready state (should be caught above, but included for completeness)
 		case v1alpha1.ReasonReady:
