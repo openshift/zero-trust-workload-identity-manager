@@ -38,6 +38,10 @@ const (
 	nestedTestReadError            = "read error"
 	nestedTestKubeConfigMissing    = "KubeConfigMissing"
 	nestedTestKubeConfigInvalid    = "KubeConfigInvalid"
+	nestedTestInvalidCluster       = "InvalidDownstreamCluster"
+	nestedTestInvalidName          = "Invalid_Name"
+	nestedTestClusterNameConflict  = "ClusterNameConflict"
+	nestedTestInvalidCRAndSecret   = "invalid CR with missing Secret"
 	nestedTestLocalCollision       = "local collision"
 	nestedTestToken                = "synthetic-token"
 	nestedTestTemporary            = "temporary"
@@ -72,8 +76,12 @@ const (
 
 func nestedFixture() (*v1alpha1.SpireServer, *v1alpha1.ZeroTrustWorkloadIdentityManager) {
 	return &v1alpha1.SpireServer{ObjectMeta: metav1.ObjectMeta{Name: spireServerResourceName, UID: "server-uid"}, Spec: v1alpha1.SpireServerSpec{
-		Persistence:  v1alpha1.Persistence{Size: nestedTestVolumeSize, AccessMode: nestedTestAccessMode},
-		NodeAttestor: &v1alpha1.NodeAttestorConfig{ExternalK8sPSAT: &v1alpha1.ExternalK8sPSATConfig{Clusters: []v1alpha1.DownstreamCluster{{Name: "east"}}}},
+		JwtIssuer:           "https://" + nestedTestTrustDomain,
+		CAValidity:          metav1.Duration{Duration: 24 * time.Hour},
+		DefaultX509Validity: metav1.Duration{Duration: time.Hour},
+		DefaultJWTValidity:  metav1.Duration{Duration: 5 * time.Minute},
+		Persistence:         v1alpha1.Persistence{Size: nestedTestVolumeSize, AccessMode: nestedTestAccessMode},
+		NodeAttestor:        &v1alpha1.NodeAttestorConfig{ExternalK8sPSAT: &v1alpha1.ExternalK8sPSATConfig{Clusters: []v1alpha1.DownstreamCluster{{Name: "east"}}}},
 	}}, &v1alpha1.ZeroTrustWorkloadIdentityManager{Spec: v1alpha1.ZeroTrustWorkloadIdentityManagerSpec{ClusterName: "local", TrustDomain: nestedTestTrustDomain, BundleConfigMap: nestedTestBundle}}
 }
 
@@ -119,7 +127,7 @@ func nestedReconciler(t *testing.T, objects ...client.Object) (*SpireServerRecon
 	return r, fc, backing
 }
 
-func TestReconcileDownstreamClustersDisabled(t *testing.T) {
+func TestPruneDownstreamEntriesDisabled(t *testing.T) {
 	for _, mode := range []string{"no node attestor", "no external attestor", "empty clusters", nestedTestCreateOnly, nestedTestList} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
@@ -142,37 +150,20 @@ func TestReconcileDownstreamClustersDisabled(t *testing.T) {
 			default:
 				server.Spec.NodeAttestor = nil
 			}
-			server.Status.Conditions = []metav1.Condition{{
-				Type: DownstreamClustersValid, Status: metav1.ConditionFalse,
-				Reason: nestedTestKubeConfigMissing, Message: "previous failure",
-			}}
 			expected := kerrors.NewServiceUnavailable(nestedTestTemporary)
 			if mode == nestedTestList {
 				fc.ListReturns(expected)
 			}
-			mgr := status.NewManager(fc)
-			effective, issues, err := r.reconcileDownstreamClusters(ctx, server, parent, mgr, mode == nestedTestCreateOnly)
+			err := r.pruneDownstreamEntries(ctx, server, parent, mode == nestedTestCreateOnly)
 			if mode == nestedTestList {
 				if !errors.Is(err, expected) {
 					t.Fatalf("expected cleanup error, got %v", err)
 				}
-			} else if err != nil || effective != server || len(issues) != 0 {
-				t.Fatalf("unexpected disabled-feature result: effective=%p, issues=%v, err=%v", effective, issues, err)
+			} else if err != nil {
+				t.Fatal(err)
 			}
 			if fc.GetCallCount() != 0 {
 				t.Fatal("disabled downstream configuration must not read credential Secrets or reconcile entries")
-			}
-			if err := mgr.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus {
-				return &server.Status.ConditionalStatus
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if fc.StatusUpdateWithRetryCallCount() != 1 {
-				t.Fatal("expected removal to be persisted")
-			}
-			_, updated, _ := fc.StatusUpdateWithRetryArgsForCall(0)
-			if condition := apimeta.FindStatusCondition(updated.(*v1alpha1.SpireServer).Status.Conditions, DownstreamClustersValid); condition != nil {
-				t.Fatalf("disabled feature retained its condition: %+v", condition)
 			}
 			for _, entry := range entries {
 				err := backing.Get(ctx, client.ObjectKeyFromObject(entry), &spiffev1alpha1.ClusterStaticEntry{})
@@ -188,34 +179,41 @@ func TestReconcileDownstreamClustersDisabled(t *testing.T) {
 	}
 }
 
-func TestResolveDownstreamClusters(t *testing.T) {
+func TestValidateDownstreamClusters(t *testing.T) {
 	cases := []struct {
 		name     string
 		change   func(*v1alpha1.SpireServer, *corev1.Secret)
 		reason   string
-		valid    int
 		apiError bool
+		retry    bool
 	}{
-		{name: "valid", valid: 1},
-		{name: nestedTestMissing, reason: nestedTestKubeConfigMissing, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) { s.Name = nestedTestOther }},
-		{name: "missing key", reason: nestedTestKubeConfigInvalid, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) { s.Data = nil }},
-		{name: "empty key", reason: nestedTestKubeConfigInvalid, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) {
+		{name: "valid credential"},
+		{name: nestedTestMissing, reason: nestedTestKubeConfigMissing, retry: true, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) { s.Name = nestedTestOther }},
+		{name: "missing key", reason: nestedTestKubeConfigInvalid, retry: true, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) { s.Data = nil }},
+		{name: "empty key", reason: nestedTestKubeConfigInvalid, retry: true, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) {
 			s.Data[downstreamKubeConfigKey] = nil
 		}},
-		{name: nestedTestLocalCollision, reason: "ClusterNameConflict", change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
+		{name: nestedTestLocalCollision, reason: nestedTestClusterNameConflict, change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
 			s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0].Name = "local"
 		}},
-		{name: "duplicate", reason: "InvalidDownstreamCluster", change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
+		{name: "invalid name", reason: nestedTestInvalidCluster, change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
+			s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0].Name = nestedTestInvalidName
+		}},
+		{name: "duplicate", reason: nestedTestInvalidCluster, change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
 			s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = append(s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters, s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0])
 		}},
-		{name: "nonempty malformed data is delegated to SPIRE", valid: 1, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) {
+		{name: nestedTestInvalidCRAndSecret, reason: nestedTestInvalidCluster, change: func(s *v1alpha1.SpireServer, secret *corev1.Secret) {
+			s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = append(s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters, v1alpha1.DownstreamCluster{Name: nestedTestInvalidName})
+			secret.Name = nestedTestOther
+		}},
+		{name: "nonempty malformed data is delegated to SPIRE", change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) {
 			s.Data[downstreamKubeConfigKey] = []byte("not a kubeconfig")
 		}},
 		{name: "empty node attestor", change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) { s.Spec.NodeAttestor = &v1alpha1.NodeAttestorConfig{} }},
 		{name: "empty external attestor", change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
 			s.Spec.NodeAttestor.ExternalK8sPSAT = &v1alpha1.ExternalK8sPSATConfig{}
 		}},
-		{name: "one invalid of two", reason: nestedTestKubeConfigMissing, valid: 1, change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
+		{name: "one invalid of two", reason: nestedTestKubeConfigMissing, retry: true, change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
 			s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = append(s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters, v1alpha1.DownstreamCluster{Name: nestedTestSecondCluster})
 		}},
 		{name: "API failure", apiError: true},
@@ -233,30 +231,38 @@ func TestResolveDownstreamClusters(t *testing.T) {
 			if tt.apiError {
 				fc.GetReturns(kerrors.NewServiceUnavailable("unavailable"))
 			}
-			effective, issues, err := r.resolveDownstreamClusters(context.Background(), server, parent)
-			if tt.apiError {
-				if err == nil {
-					t.Fatal("expected retryable error")
-				}
-				return
+			manager := status.NewManager(fc)
+			valid, err := r.validateDownstreamClusters(context.Background(), server, parent, manager)
+			if valid != (tt.reason == "" && !tt.apiError) || (err != nil) != (tt.apiError || tt.retry) {
+				t.Fatalf("unexpected validation result: valid=%t, error=%v", valid, err)
 			}
-			if err != nil {
+			if !valid && err == nil && fc.GetCallCount() != 0 {
+				t.Fatal("invalid CR settings should stop before Secret reads")
+			}
+			// Validation must neither mutate the desired spec nor apply resources.
+			if fc.CreateCallCount() != 0 || fc.UpdateCallCount() != 0 || fc.DeleteCallCount() != 0 {
+				t.Fatal("validation mutated resources")
+			}
+			if !reflect.DeepEqual(before.Spec, server.Spec) {
+				t.Fatal("persisted spec mutated")
+			}
+			if err := manager.ApplyStatus(context.Background(), server, nil, func() *v1alpha1.ConditionalStatus {
+				return &server.Status.ConditionalStatus
+			}); err != nil {
 				t.Fatal(err)
 			}
-			if got := len(sortedDownstreamClusters(&effective.Spec)); got != tt.valid {
-				t.Fatalf("effective count %d, want %d", got, tt.valid)
+			condition := apimeta.FindStatusCondition(server.Status.Conditions, ConfigurationValid)
+			wantReason := tt.reason
+			if tt.apiError {
+				wantReason = "KubeConfigReadFailed"
 			}
-			if tt.reason != "" {
-				if len(issues) == 0 || issues[0].reason != tt.reason {
-					t.Fatalf("unexpected issues: %+v", issues)
-				}
-			} else if len(issues) != 0 {
-				t.Fatalf("unexpected issues: %+v", issues)
+			if wantReason != "" && (condition == nil || condition.Reason != wantReason || condition.Status != metav1.ConditionFalse) {
+				t.Fatalf("unexpected condition: %+v", condition)
 			}
-			if strings.Contains(downstreamIssuesMessage(issues), "synthetic") {
+			if condition != nil && strings.Contains(condition.Message, "synthetic") {
 				t.Fatal("credential leaked")
 			}
-			if !reflect.DeepEqual(before, server) {
+			if !reflect.DeepEqual(before.Spec, server.Spec) {
 				t.Fatal("persisted spec mutated")
 			}
 		})
@@ -267,17 +273,16 @@ func TestDownstreamConfigurationLifecycle(t *testing.T) {
 	ctx := context.Background()
 	server, parent := nestedFixture()
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: nestedTestSecretName, Namespace: nestedTestNamespace}, Data: map[string][]byte{downstreamKubeConfigKey: nestedKubeconfig(t, "old-synthetic")}}
-	r, _, backing := nestedReconciler(t, secret)
-	effective, issues, err := r.resolveDownstreamClusters(ctx, server, parent)
-	if err != nil || len(issues) != 0 {
-		t.Fatalf("resolution: %v %+v", err, issues)
+	r, fc, backing := nestedReconciler(t, secret)
+	if valid, err := r.validateDownstreamClusters(ctx, server, parent, status.NewManager(fc)); err != nil || !valid {
+		t.Fatalf("valid credential rejected: valid=%t, error=%v", valid, err)
 	}
-	firstCM, err := generateSpireServerConfigMap(&effective.Spec, parent, nil)
+	firstCM, err := generateSpireServerConfigMap(&server.Spec, parent, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	firstHash := generateConfigHashFromString(firstCM.Data[utils.SpireServerConfigKey])
-	firstPod := GenerateSpireServerStatefulSet(&effective.Spec, firstHash, "scm", "").Spec.Template
+	firstPod := GenerateSpireServerStatefulSet(&server.Spec, firstHash, "scm", "").Spec.Template
 	if err := backing.Get(ctx, client.ObjectKeyFromObject(secret), secret); err != nil {
 		t.Fatal(err)
 	}
@@ -285,26 +290,25 @@ func TestDownstreamConfigurationLifecycle(t *testing.T) {
 	if err := backing.Update(ctx, secret); err != nil {
 		t.Fatal(err)
 	}
-	rotated, issues, err := r.resolveDownstreamClusters(ctx, server, parent)
-	if err != nil || len(issues) != 0 {
-		t.Fatalf("rotation: %v %+v", err, issues)
+	if valid, err := r.validateDownstreamClusters(ctx, server, parent, status.NewManager(fc)); err != nil || !valid {
+		t.Fatalf("rotated credential rejected: valid=%t, error=%v", valid, err)
 	}
-	rotatedCM, err := generateSpireServerConfigMap(&rotated.Spec, parent, nil)
+	rotatedCM, err := generateSpireServerConfigMap(&server.Spec, parent, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rotatedHash := generateConfigHashFromString(rotatedCM.Data[utils.SpireServerConfigKey])
-	rotatedPod := GenerateSpireServerStatefulSet(&rotated.Spec, rotatedHash, "scm", "").Spec.Template
+	rotatedPod := GenerateSpireServerStatefulSet(&server.Spec, rotatedHash, "scm", "").Spec.Template
 	if !reflect.DeepEqual(firstCM.Data, rotatedCM.Data) || !reflect.DeepEqual(firstPod, rotatedPod) {
 		t.Fatal("valid credential rotation changed config or pod template")
 	}
-	effective.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0].Name = nestedTestReplacement
-	changedCM, err := generateSpireServerConfigMap(&effective.Spec, parent, nil)
+	server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0].Name = nestedTestReplacement
+	changedCM, err := generateSpireServerConfigMap(&server.Spec, parent, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	changedHash := generateConfigHashFromString(changedCM.Data[utils.SpireServerConfigKey])
-	changedPod := GenerateSpireServerStatefulSet(&effective.Spec, changedHash, "scm", "").Spec.Template
+	changedPod := GenerateSpireServerStatefulSet(&server.Spec, changedHash, "scm", "").Spec.Template
 	if changedPod.Annotations[spireServerStatefulSetSpireServerConfigHashAnnotationKey] == firstPod.Annotations[spireServerStatefulSetSpireServerConfigHashAnnotationKey] {
 		t.Fatal("config hash not propagated")
 	}
@@ -355,9 +359,9 @@ func TestReconcileDownstreamEntry(t *testing.T) {
 		creates, updates int
 	}{
 		{name: nestedTestCreate, creates: 1},
-		{name: "create failure", failure: nestedTestCreate, wantErr: true, creates: 1},
+		{name: "create failure", failure: nestedTestCreate, wantErr: true, wantErrText: "failed to create downstream registration entry", creates: 1},
 		{name: "hidden unmanaged collision", failure: "exists", wantErr: true, creates: 1},
-		{name: "get failure", failure: nestedTestGet, wantErr: true},
+		{name: "get failure", failure: nestedTestGet, wantErr: true, wantErrText: "failed to read downstream registration entry"},
 		{name: nestedTestUpdate, existing: true, drift: true, updates: 1},
 		{
 			name: "explicit TTL removed", existing: true, updates: 1,
@@ -365,7 +369,7 @@ func TestReconcileDownstreamEntry(t *testing.T) {
 				entry.Spec.X509SVIDTTL = metav1.Duration{Duration: time.Hour}
 			},
 		},
-		{name: "update failure", existing: true, drift: true, failure: nestedTestUpdate, wantErr: true, updates: 1},
+		{name: "update failure", existing: true, drift: true, failure: nestedTestUpdate, wantErr: true, wantErrText: "failed to update downstream registration entry", updates: 1},
 		{name: "409", existing: true, drift: true, failure: nestedTestConflict, wantErr: true, updates: 1},
 		{name: "no op", existing: true},
 		{name: nestedTestCreateOnly, existing: true, drift: true, createOnly: true, wantReason: utils.CreateOnlyModeStatusType},
@@ -893,7 +897,7 @@ func TestReconcileDownstreamEntriesStatus(t *testing.T) {
 			}
 			if mode == "recovered" {
 				apimeta.SetStatusCondition(&server.Status.Conditions, metav1.Condition{
-					Type: DownstreamClustersValid, Status: metav1.ConditionFalse,
+					Type: v1alpha1.Ready, Status: metav1.ConditionFalse,
 					Reason: nestedTestEntryReconcileFailed, Message: "Previous reconciliation failed",
 				})
 			}
@@ -918,7 +922,7 @@ func TestReconcileDownstreamEntriesStatus(t *testing.T) {
 			if err := manager.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
 				t.Fatal(err)
 			}
-			condition := apimeta.FindStatusCondition(server.Status.Conditions, DownstreamClustersValid)
+			condition := apimeta.FindStatusCondition(server.Status.Conditions, v1alpha1.Ready)
 			reason := map[string]string{
 				nestedTestForeign:    nestedTestEntryReconcileFailed,
 				nestedTestCreateOnly: utils.CreateOnlyModeStatusType,
@@ -933,11 +937,14 @@ func TestReconcileDownstreamEntriesStatus(t *testing.T) {
 			if (condition.Status == metav1.ConditionTrue) != (reason == nestedTestReady) {
 				t.Fatal("incorrect condition status")
 			}
-			if reason == nestedTestReady && condition.Message != "All configured downstream ClusterStaticEntry resources are reconciled" {
+			if reason == nestedTestReady && condition.Message != "All components are ready" {
 				t.Fatalf("unexpected success message: %q", condition.Message)
 			}
+			if strings.Contains(condition.Message, "ClusterStaticEntry") {
+				t.Fatalf("readiness should describe registration entries: %q", condition.Message)
+			}
 			if mode == nestedTestCreateOnly {
-				for _, detail := range []string{"east", "nested-spire-east-downstream", "updates are skipped because create-only mode is enabled"} {
+				for _, detail := range []string{"east", "registration entry", "nested-spire-east-downstream", "updates are skipped because create-only mode is enabled"} {
 					if !strings.Contains(condition.Message, detail) {
 						t.Fatalf("create-only message %q does not contain %q", condition.Message, detail)
 					}
@@ -994,7 +1001,7 @@ func TestDownstreamConditionIgnoresEntryStatus(t *testing.T) {
 			if err := manager.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
 				t.Fatal(err)
 			}
-			condition := apimeta.FindStatusCondition(server.Status.Conditions, DownstreamClustersValid)
+			condition := apimeta.FindStatusCondition(server.Status.Conditions, v1alpha1.Ready)
 			if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != nestedTestReady {
 				t.Fatalf("controller-manager status affected resource reconciliation: %+v", condition)
 			}
@@ -1046,77 +1053,12 @@ func TestDownstreamEntryFailureAfterFirstEntry(t *testing.T) {
 				if err := manager.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
 					t.Fatal(err)
 				}
-				condition := apimeta.FindStatusCondition(server.Status.Conditions, DownstreamClustersValid)
+				condition := apimeta.FindStatusCondition(server.Status.Conditions, v1alpha1.Ready)
 				if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != wantReason {
 					t.Fatalf("first entry hid API failure: %+v, want %s", condition, wantReason)
 				}
 			})
 		}
-	}
-}
-
-func TestDownstreamCleanupPreservesConfiguredClusters(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		empty     bool
-		validWest bool
-	}{
-		{name: "all Secrets missing"},
-		{name: "all Secrets empty", empty: true},
-		{name: "one Secret missing", validWest: true},
-		{name: "one Secret empty", empty: true, validWest: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			server, parent := nestedFixture()
-			server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = append(server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters,
-				v1alpha1.DownstreamCluster{Name: nestedTestSecondCluster},
-				v1alpha1.DownstreamCluster{Name: "removed"},
-			)
-			r, fc, backing := nestedReconciler(t)
-			// Start with registrations from a previously working configuration.
-			if err := r.reconcileDownstreamEntries(ctx, server, parent, status.NewManager(fc), false); err != nil {
-				t.Fatal(err)
-			}
-			server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[:2]
-			for _, cluster := range sortedDownstreamClusters(&server.Spec) {
-				valid := tc.validWest && cluster.Name == nestedTestSecondCluster
-				if !tc.empty && !valid {
-					continue
-				}
-				secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: downstreamSecretName(cluster), Namespace: nestedTestNamespace}}
-				secret.Data = map[string][]byte{downstreamKubeConfigKey: {}}
-				if valid {
-					secret.Data[downstreamKubeConfigKey] = nestedKubeconfig(t, nestedTestToken)
-				}
-				if err := backing.Create(ctx, secret); err != nil {
-					t.Fatal(err)
-				}
-			}
-			effective, issues, err := r.reconcileDownstreamClusters(ctx, server, parent, status.NewManager(fc), false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantValid := 0
-			if tc.validWest {
-				wantValid = 1
-			}
-			if len(sortedDownstreamClusters(&effective.Spec)) != wantValid || len(issues) != 2-wantValid {
-				t.Fatalf("credential filtering changed: effective=%+v, issues=%+v", effective.Spec.NodeAttestor, issues)
-			}
-			var entries spiffev1alpha1.ClusterStaticEntryList
-			if err := backing.List(ctx, &entries); err != nil {
-				t.Fatal(err)
-			}
-			if len(entries.Items) != 4 {
-				t.Fatalf("expected four entries for the two configured clusters, got %d", len(entries.Items))
-			}
-			for _, desired := range downstreamEntries(server, parent) {
-				if err := backing.Get(ctx, client.ObjectKeyFromObject(desired), &spiffev1alpha1.ClusterStaticEntry{}); err != nil {
-					t.Fatalf("configured cluster lost entry %s: %v", desired.Name, err)
-				}
-			}
-		})
 	}
 }
 
@@ -1128,9 +1070,20 @@ func TestDownstreamCredentialRecovery(t *testing.T) {
 	check := func(want string, wantEntries int) {
 		t.Helper()
 		mgr := status.NewManager(fc)
-		_, _, err := r.reconcileDownstreamClusters(ctx, server, parent, mgr, false)
-		if err != nil {
+		if err := r.validateConfiguration(ctx, server, mgr, parent); err != nil {
 			t.Fatal(err)
+		}
+		valid, err := r.validateNestedSpireConfiguration(ctx, server, mgr, parent)
+		if valid != (want != nestedTestKubeConfigMissing) || (err != nil) != (want == nestedTestKubeConfigMissing) {
+			t.Fatalf("unexpected validation result: valid=%t, error=%v", valid, err)
+		}
+		if valid {
+			if err := r.reconcileDownstreamEntries(ctx, server, parent, mgr, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.pruneDownstreamEntries(ctx, server, parent, false); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := mgr.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
 			t.Fatal(err)
@@ -1142,13 +1095,7 @@ func TestDownstreamCredentialRecovery(t *testing.T) {
 		if len(entries.Items) != wantEntries {
 			t.Fatalf("got %d registration entries, want %d", len(entries.Items), wantEntries)
 		}
-		got := apimeta.FindStatusCondition(server.Status.Conditions, DownstreamClustersValid)
-		if want == "" {
-			if got != nil {
-				t.Fatalf("disabled feature retained its condition: %+v", got)
-			}
-			return
-		}
+		got := apimeta.FindStatusCondition(server.Status.Conditions, ConfigurationValid)
 		if got == nil || got.Reason != want {
 			t.Fatalf("condition=%+v, want %s", got, want)
 		}
@@ -1160,7 +1107,7 @@ func TestDownstreamCredentialRecovery(t *testing.T) {
 	if err := backing.Create(ctx, secret); err != nil {
 		t.Fatal(err)
 	}
-	check(nestedTestReady, 2)
+	check(v1alpha1.ReasonReady, 2)
 	if err := backing.Delete(ctx, secret); err != nil {
 		t.Fatal(err)
 	}
@@ -1170,12 +1117,12 @@ func TestDownstreamCredentialRecovery(t *testing.T) {
 	if err := backing.Create(ctx, secret); err != nil {
 		t.Fatal(err)
 	}
-	check(nestedTestReady, 2)
+	check(v1alpha1.ReasonReady, 2)
 	if fc.CreateCallCount() != 2 {
 		t.Fatal("credential recovery recreated existing registrations")
 	}
 	server.Spec.NodeAttestor = nil
-	check("", 0)
+	check(utils.ConditionReasonConfigurationValid, 0)
 	if err := backing.Get(ctx, client.ObjectKeyFromObject(secret), &corev1.Secret{}); err != nil {
 		t.Fatal("administrator Secret was removed")
 	}

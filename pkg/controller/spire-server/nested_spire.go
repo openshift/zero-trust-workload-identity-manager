@@ -35,12 +35,6 @@ type downstreamIssue struct {
 	message string
 }
 
-func hasDownstreamClusters(spec *v1alpha1.SpireServerSpec) bool {
-	return spec.NodeAttestor != nil &&
-		spec.NodeAttestor.ExternalK8sPSAT != nil &&
-		len(spec.NodeAttestor.ExternalK8sPSAT.Clusters) > 0
-}
-
 // sortedDownstreamClusters returns a sorted copy so that ConfigMap and
 // StatefulSet generation is deterministic across reconcile loops.
 func sortedDownstreamClusters(config *v1alpha1.SpireServerSpec) []v1alpha1.DownstreamCluster {
@@ -52,55 +46,15 @@ func sortedDownstreamClusters(config *v1alpha1.SpireServerSpec) []v1alpha1.Downs
 	return clusters
 }
 
-// reconcileDownstreamClusters orchestrates downstream cluster reconciliation:
-// validate Secrets, create/update ClusterStaticEntries for valid clusters,
-// report status, and prune orphaned entries. When no downstream clusters are
-// configured, remove the condition and prune entries for removed clusters.
-func (r *SpireServerReconciler) reconcileDownstreamClusters(ctx context.Context, server *v1alpha1.SpireServer, ztwim *v1alpha1.ZeroTrustWorkloadIdentityManager, statusMgr *status.Manager, createOnlyMode bool) (*v1alpha1.SpireServer, []downstreamIssue, error) {
-	if !hasDownstreamClusters(&server.Spec) {
-		statusMgr.RemoveCondition(DownstreamClustersValid)
-		if err := r.pruneDownstreamEntries(ctx, server, ztwim, createOnlyMode); err != nil {
-			r.log.Error(err, "Failed to clean up obsolete downstream registrations")
-			return nil, nil, err
-		}
-		return server, nil, nil
-	}
-
-	effectiveServer, issues, err := r.resolveDownstreamClusters(ctx, server, ztwim)
-	if err != nil {
-		statusMgr.AddCondition(DownstreamClustersValid, "KubeConfigReadFailed", err.Error(), metav1.ConditionFalse)
-		return nil, nil, err
-	}
-	if hasDownstreamClusters(&effectiveServer.Spec) {
-		if err := r.reconcileDownstreamEntries(ctx, effectiveServer, ztwim, statusMgr, createOnlyMode); err != nil {
-			return nil, nil, err
-		}
-	}
-	if len(issues) != 0 {
-		statusMgr.AddCondition(DownstreamClustersValid, issues[0].reason, downstreamIssuesMessage(issues), metav1.ConditionFalse)
-	}
-	// Missing credentials do not offboard a configured cluster.
-	if err := r.pruneDownstreamEntries(ctx, server, ztwim, createOnlyMode); err != nil {
-		r.log.Error(err, "Failed to clean up obsolete downstream registrations")
-		return nil, nil, err
-	}
-	return effectiveServer, issues, nil
-}
-
-// resolveDownstreamClusters validates each downstream cluster entry and returns
-// an effectiveServer containing only the clusters with valid kubeconfig Secrets.
-// Invalid clusters are excluded from config/volume generation and reported as issues.
-// Transient API errors are returned so the reconciler retries rather than treating
-// a temporarily unreachable Secret as absent.
-func (r *SpireServerReconciler) resolveDownstreamClusters(ctx context.Context, server *v1alpha1.SpireServer, ztwim *v1alpha1.ZeroTrustWorkloadIdentityManager) (*v1alpha1.SpireServer, []downstreamIssue, error) {
-	effective := server.DeepCopy()
-	effective.Spec.NodeAttestor = nil
+// validateDownstreamClusters checks every configured cluster without filtering the
+// desired configuration. Any invalid input prevents reconciliation of all clusters.
+// Invalid CR settings return false without an error; Secret failures return an error for retry.
+func (r *SpireServerReconciler) validateDownstreamClusters(ctx context.Context, server *v1alpha1.SpireServer, ztwim *v1alpha1.ZeroTrustWorkloadIdentityManager, statusMgr *status.Manager) (bool, error) {
 	clusters := sortedDownstreamClusters(&server.Spec)
 	nameCounts := make(map[string]int, len(clusters))
 	for _, cluster := range clusters {
 		nameCounts[cluster.Name]++
 	}
-	var valid []v1alpha1.DownstreamCluster
 	var issues []downstreamIssue
 	for _, cluster := range clusters {
 		if nameCounts[cluster.Name] != 1 || len(cluster.Name) > 63 || len(validation.IsDNS1123Subdomain(cluster.Name)) != 0 {
@@ -109,27 +63,39 @@ func (r *SpireServerReconciler) resolveDownstreamClusters(ctx context.Context, s
 		}
 		if cluster.Name == ztwim.Spec.ClusterName {
 			issues = append(issues, downstreamIssue{"ClusterNameConflict", fmt.Sprintf("Downstream %q: Secret %s/%s cannot be used because the name matches the local cluster", cluster.Name, utils.GetOperatorNamespace(), downstreamSecretName(cluster))})
-			continue
 		}
+	}
+	if len(issues) != 0 {
+		statusMgr.AddCondition(ConfigurationValid, issues[0].reason, downstreamIssuesMessage(issues), metav1.ConditionFalse)
+		return false, nil
+	}
+
+	// Check Secrets only after CR settings pass validation. Secret changes are
+	// not watched, so failures here need retries to detect recovery.
+	for _, cluster := range clusters {
 		secret := &corev1.Secret{}
 		key := types.NamespacedName{Namespace: utils.GetOperatorNamespace(), Name: downstreamSecretName(cluster)}
-		if err := r.ctrlClient.Get(ctx, key, secret); err != nil {
-			if !kerrors.IsNotFound(err) {
-				return nil, nil, fmt.Errorf("get downstream credential Secret %s: %w", key, err)
-			}
+		err := r.ctrlClient.Get(ctx, key, secret)
+		if kerrors.IsNotFound(err) {
 			issues = append(issues, downstreamIssue{"KubeConfigMissing", fmt.Sprintf("Downstream %q: credential Secret %s is missing", cluster.Name, key)})
 			continue
+		}
+		if err != nil {
+			err = fmt.Errorf("get downstream credential Secret %s: %w", key, err)
+			statusMgr.AddCondition(ConfigurationValid, "KubeConfigReadFailed", err.Error(), metav1.ConditionFalse)
+			return false, err
 		}
 		if len(secret.Data[downstreamKubeConfigKey]) == 0 {
 			issues = append(issues, downstreamIssue{"KubeConfigInvalid", fmt.Sprintf("Downstream %q: Secret %s must contain a non-empty %q key", cluster.Name, key, downstreamKubeConfigKey)})
 			continue
 		}
-		valid = append(valid, cluster)
 	}
-	if len(valid) != 0 {
-		effective.Spec.NodeAttestor = &v1alpha1.NodeAttestorConfig{ExternalK8sPSAT: &v1alpha1.ExternalK8sPSATConfig{Clusters: valid}}
+	if len(issues) == 0 {
+		return true, nil
 	}
-	return effective, issues, nil
+	message := downstreamIssuesMessage(issues)
+	statusMgr.AddCondition(ConfigurationValid, issues[0].reason, message, metav1.ConditionFalse)
+	return false, fmt.Errorf("downstream configuration invalid: %s", message)
 }
 
 func downstreamSecretName(cluster v1alpha1.DownstreamCluster) string {
@@ -194,8 +160,8 @@ func (r *SpireServerReconciler) reconcileDownstreamEntries(ctx context.Context, 
 	for _, desired := range downstreamEntries(server, ztwim) {
 		issue, err := r.reconcileDownstreamEntry(ctx, server, desired, statusMgr, createOnly)
 		if err != nil {
-			if !statusMgr.HasCondition(DownstreamClustersValid) {
-				statusMgr.AddCondition(DownstreamClustersValid, "EntryReconcileFailed", err.Error(), metav1.ConditionFalse)
+			if !statusMgr.HasCondition(v1alpha1.Ready) {
+				statusMgr.AddCondition(v1alpha1.Ready, "EntryReconcileFailed", err.Error(), metav1.ConditionFalse)
 			}
 			return err
 		}
@@ -205,9 +171,7 @@ func (r *SpireServerReconciler) reconcileDownstreamEntries(ctx context.Context, 
 		}
 	}
 	if reconciliationIssue != nil {
-		statusMgr.AddCondition(DownstreamClustersValid, reconciliationIssue.reason, reconciliationIssue.message, metav1.ConditionFalse)
-	} else {
-		statusMgr.AddCondition(DownstreamClustersValid, "Ready", "All configured downstream ClusterStaticEntry resources are reconciled", metav1.ConditionTrue)
+		statusMgr.AddCondition(v1alpha1.Ready, reconciliationIssue.reason, reconciliationIssue.message, metav1.ConditionFalse)
 	}
 	return nil
 }
@@ -221,7 +185,7 @@ func (r *SpireServerReconciler) pruneDownstreamEntries(ctx context.Context, serv
 	}
 	var entries spiffev1alpha1.ClusterStaticEntryList
 	if err := r.ctrlClient.List(ctx, &entries, client.MatchingLabels{utils.AppManagedByLabelKey: utils.AppManagedByLabelValue}); err != nil {
-		return fmt.Errorf("list downstream entries for cleanup: %w", err)
+		return fmt.Errorf("list downstream registration entries for cleanup: %w", err)
 	}
 	for i := range entries.Items {
 		entry := &entries.Items[i]
@@ -237,7 +201,7 @@ func (r *SpireServerReconciler) pruneDownstreamEntries(ctx context.Context, serv
 		// deleting an entry changed since we inspected it.
 		options := client.Preconditions{UID: &entry.UID, ResourceVersion: &entry.ResourceVersion}
 		if err := r.ctrlClient.Delete(ctx, entry, options); err != nil && !kerrors.IsNotFound(err) {
-			return fmt.Errorf("delete obsolete downstream entry %s: %w", entry.Name, err)
+			return fmt.Errorf("delete obsolete downstream registration entry %s: %w", entry.Name, err)
 		}
 	}
 	return nil
@@ -247,42 +211,46 @@ func (r *SpireServerReconciler) pruneDownstreamEntries(ctx context.Context, serv
 // or API errors. It does not inspect spire-controller-manager's status fields.
 func (r *SpireServerReconciler) reconcileDownstreamEntry(ctx context.Context, server *v1alpha1.SpireServer, desired *spiffev1alpha1.ClusterStaticEntry, statusMgr *status.Manager, createOnly bool) (*downstreamIssue, error) {
 	if err := controllerutil.SetControllerReference(server, desired, r.scheme); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to set ownership for downstream registration entry %q: %w", desired.Name, err)
 	}
 	existing := &spiffev1alpha1.ClusterStaticEntry{}
 	err := r.ctrlClient.Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	if kerrors.IsNotFound(err) {
-		if err := r.ctrlClient.Create(ctx, desired); err != nil {
-			if conflict := utils.HandleCreateConflict(err, desired, r.log, statusMgr, DownstreamClustersValid); conflict != nil {
-				return nil, conflict
-			}
-			return nil, err
+		err := r.ctrlClient.Create(ctx, desired)
+		if err == nil {
+			return nil, nil
 		}
-		return nil, nil
+		if conflict := utils.HandleCreateConflict(err, desired, r.log, statusMgr, v1alpha1.Ready); conflict != nil {
+			return nil, conflict
+		}
+		return nil, fmt.Errorf("failed to create downstream registration entry %q: %w", desired.Name, err)
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read downstream registration entry %q: %w", desired.Name, err)
 	}
 	if !existing.DeletionTimestamp.IsZero() {
-		return nil, fmt.Errorf("downstream entry %s is terminating", existing.Name)
+		return nil, fmt.Errorf("downstream registration entry %q is terminating", existing.Name)
 	}
 	owner := metav1.GetControllerOf(existing)
 	if owner != nil && !metav1.IsControlledBy(existing, server) {
-		return nil, fmt.Errorf("ClusterStaticEntry %q is controlled by another resource", existing.Name)
+		return nil, fmt.Errorf("downstream registration entry %q is controlled by another resource", existing.Name)
 	}
 	if !utils.ResourceNeedsUpdate(existing, desired) && metav1.IsControlledBy(existing, server) {
 		return nil, nil
 	}
 	if createOnly {
 		r.log.Info("Skipping downstream entry update due to create-only mode", "entry", existing.Name)
-		description := fmt.Sprintf("Downstream %q, ClusterStaticEntry %q", desired.Labels[downstreamClusterLabel], desired.Name)
+		description := fmt.Sprintf("Downstream %q, registration entry %q", desired.Labels[downstreamClusterLabel], desired.Name)
 		return &downstreamIssue{
 			reason:  utils.CreateOnlyModeStatusType,
 			message: description + " differs from the desired configuration or ownership; updates are skipped because create-only mode is enabled",
 		}, nil
 	}
 	desired.ResourceVersion = existing.ResourceVersion
-	return nil, r.ctrlClient.Update(ctx, desired)
+	if err := r.ctrlClient.Update(ctx, desired); err != nil {
+		return nil, fmt.Errorf("failed to update downstream registration entry %q: %w", desired.Name, err)
+	}
+	return nil, nil
 }
 
 func downstreamIssuesMessage(issues []downstreamIssue) string {

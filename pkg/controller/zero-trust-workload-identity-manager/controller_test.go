@@ -214,6 +214,29 @@ func TestClassifyOperandState_Failed(t *testing.T) {
 	}
 }
 
+func TestProcessOperandStatus_NestedReconciliationFailures(t *testing.T) {
+	for _, tt := range []struct{ reason, message string }{
+		{"EntryReconcileFailed", "failed to update downstream registration entry: resource not found"},
+		{"UpstreamAgentConfigMapReconcileFailed", "reconcile upstream agent ConfigMap: namespace not found"},
+		{v1alpha1.ReasonResourceConflict, "resource nested-spire-initial-node-alias already exists but is not managed by the operator"},
+		{utils.CreateOnlyModeStatusType, "Downstream initial registration entry differs; updates are skipped because create-only mode is enabled"},
+	} {
+		t.Run(tt.reason, func(t *testing.T) {
+			operand := v1alpha1.OperandStatus{
+				Ready: "false", Message: tt.message,
+				Conditions: []metav1.Condition{{
+					Type: v1alpha1.Ready, Status: metav1.ConditionFalse, Reason: tt.reason, Message: tt.message,
+				}},
+			}
+			state := operandAggregateState{allReady: true}
+			processOperandStatus(operand, &state)
+			if state.allReady || state.failedCount != 1 || state.notCreatedCount != 0 {
+				t.Fatalf("explicit reconciliation failure was treated as startup progress: %+v", state)
+			}
+		})
+	}
+}
+
 // TestClassifyOperandState_MessageFallback tests classifyOperandState message fallback
 func TestClassifyOperandState_MessageFallback(t *testing.T) {
 	tests := []struct {
