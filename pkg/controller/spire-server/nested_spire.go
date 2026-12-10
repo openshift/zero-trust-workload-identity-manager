@@ -46,10 +46,8 @@ func sortedDownstreamClusters(config *v1alpha1.SpireServerSpec) []v1alpha1.Downs
 	return clusters
 }
 
-// validateDownstreamClusters checks every configured cluster without filtering the
-// desired configuration. Any invalid input prevents reconciliation of all clusters.
-// Invalid CR settings return false without an error; Secret failures return an error for retry.
-func (r *SpireServerReconciler) validateDownstreamClusters(ctx context.Context, server *v1alpha1.SpireServer, ztwim *v1alpha1.ZeroTrustWorkloadIdentityManager, statusMgr *status.Manager) (bool, error) {
+// validateDownstreamClusters checks cluster names before any operand resources are changed.
+func (r *SpireServerReconciler) validateDownstreamClusters(server *v1alpha1.SpireServer, ztwim *v1alpha1.ZeroTrustWorkloadIdentityManager, statusMgr *status.Manager) error {
 	clusters := sortedDownstreamClusters(&server.Spec)
 	nameCounts := make(map[string]int, len(clusters))
 	for _, cluster := range clusters {
@@ -66,13 +64,18 @@ func (r *SpireServerReconciler) validateDownstreamClusters(ctx context.Context, 
 		}
 	}
 	if len(issues) != 0 {
-		statusMgr.AddCondition(ConfigurationValid, issues[0].reason, downstreamIssuesMessage(issues), metav1.ConditionFalse)
-		return false, nil
+		message := downstreamIssuesMessage(issues)
+		statusMgr.AddCondition(ConfigurationValid, issues[0].reason, message, metav1.ConditionFalse)
+		return fmt.Errorf("downstream configuration invalid: %s", message)
 	}
+	return nil
+}
 
-	// Check Secrets only after CR settings pass validation. Secret changes are
-	// not watched, so failures here need retries to detect recovery.
-	for _, cluster := range clusters {
+// validateDownstreamSecrets checks all credentials without filtering the desired configuration.
+// Missing or empty credentials return false; unexpected API failures also return an error.
+func (r *SpireServerReconciler) validateDownstreamSecrets(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager) (bool, error) {
+	var issues []downstreamIssue
+	for _, cluster := range sortedDownstreamClusters(&server.Spec) {
 		secret := &corev1.Secret{}
 		key := types.NamespacedName{Namespace: utils.GetOperatorNamespace(), Name: downstreamSecretName(cluster)}
 		err := r.ctrlClient.Get(ctx, key, secret)
@@ -95,7 +98,7 @@ func (r *SpireServerReconciler) validateDownstreamClusters(ctx context.Context, 
 	}
 	message := downstreamIssuesMessage(issues)
 	statusMgr.AddCondition(ConfigurationValid, issues[0].reason, message, metav1.ConditionFalse)
-	return false, fmt.Errorf("downstream configuration invalid: %s", message)
+	return false, nil
 }
 
 func downstreamSecretName(cluster v1alpha1.DownstreamCluster) string {
