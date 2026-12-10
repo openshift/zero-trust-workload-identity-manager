@@ -2310,13 +2310,13 @@ func TestReconcileDownstreamTransientError(t *testing.T) {
 		}
 		return originalGet(ctx, key, obj)
 	}
-	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: spireServerResourceName}})
-	if !errors.Is(err, expected) {
-		t.Fatalf("outer reconcile did not return retryable credential error: %v", err)
+	result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: spireServerResourceName}})
+	if !errors.Is(err, expected) || result != (ctrl.Result{}) {
+		t.Fatalf("API read failure must use error backoff: result=%+v, error=%v", result, err)
 	}
 	route := generateFederationRoute(server, parent)
-	if err := backing.Get(context.Background(), client.ObjectKeyFromObject(route), &routev1.Route{}); !kerrors.IsNotFound(err) {
-		t.Fatalf("invalid configuration must block resource creation: %v", err)
+	if err := backing.Get(context.Background(), client.ObjectKeyFromObject(route), &routev1.Route{}); err != nil {
+		t.Fatalf("credential read failure blocked independent federation Route reconciliation: %v", err)
 	}
 	if fc.StatusUpdateWithRetryCallCount() == 0 {
 		t.Fatal("expected credential read failure to be reported in status")
@@ -2333,7 +2333,51 @@ func TestReconcileDownstreamTransientError(t *testing.T) {
 	}
 }
 
-func TestReconcileDownstreamCleanupPreservesValidity(t *testing.T) {
+func TestReconcileUpstreamSecretReadFailure(t *testing.T) {
+	for _, failure := range []error{
+		kerrors.NewServiceUnavailable(nestedTestTemporary),
+		kerrors.NewForbidden(corev1.Resource("secrets"), "upstream-bundle", errors.New("access denied")),
+	} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			ctx := context.Background()
+			server, parent := nestedFixture()
+			server.Spec.NodeAttestor = nil
+			server.Spec.UpstreamAuthority = upstreamTestServer().Spec.UpstreamAuthority.DeepCopy()
+			parent.Name, parent.UID = spireServerResourceName, testParentUID
+			parent.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "ZeroTrustWorkloadIdentityManager"}
+			r, fc, backing := nestedReconciler(t, server, parent)
+			fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					return failure
+				}
+				return backing.Get(ctx, key, obj)
+			}
+			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(server)})
+			if !errors.Is(err, failure) || result != (ctrl.Result{}) {
+				t.Fatalf("upstream Secret API failure must use error backoff: %+v, %v", result, err)
+			}
+			_, updated, _ := fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
+			assertConfigurationFailure(t, updated.(*v1alpha1.SpireServer).Status.Conditions, "TrustBundleReadFailed")
+			for i := 0; i < fc.CreateCallCount(); i++ {
+				_, obj, _ := fc.CreateArgsForCall(i)
+				switch obj.(type) {
+				case *corev1.ConfigMap, *appsv1.StatefulSet, *spiffev1alpha1.ClusterStaticEntry:
+					t.Fatalf("Secret API failure allowed a dependent resource write: %T", obj)
+				}
+			}
+		})
+	}
+}
+
+func assertCleanupFailure(t *testing.T, conditions []metav1.Condition, failure error) {
+	t.Helper()
+	ready := apimeta.FindStatusCondition(conditions, v1alpha1.Ready)
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != v1alpha1.ReasonFailed || !strings.Contains(ready.Message, "obsolete downstream registrations") || !strings.Contains(ready.Message, failure.Error()) {
+		t.Fatalf("cleanup failure was not reported in Ready: %+v", ready)
+	}
+}
+
+func TestReconcileDownstreamCleanupStatus(t *testing.T) {
 	for _, mode := range []string{nestedTestList, nestedTestDelete, nestedTestCreateOnly, "deletion pending"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("CREATE_ONLY_MODE", "false")
@@ -2391,7 +2435,17 @@ func TestReconcileDownstreamCleanupPreservesValidity(t *testing.T) {
 			_, updated, _ := fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
 			condition := apimeta.FindStatusCondition(updated.(*v1alpha1.SpireServer).Status.Conditions, ConfigurationValid)
 			if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != utils.ConditionReasonConfigurationValid {
-				t.Fatalf("cleanup changed healthy registration status: %+v", condition)
+				t.Fatalf("cleanup changed CR validation status: %+v", condition)
+			}
+			if mode == nestedTestList || mode == nestedTestDelete {
+				assertCleanupFailure(t, updated.(*v1alpha1.SpireServer).Status.Conditions, expected)
+				for i := 0; i < fc.GetCallCount(); i++ {
+					_, _, obj := fc.GetArgsForCall(i)
+					switch obj.(type) {
+					case *corev1.Secret, *corev1.ConfigMap, *appsv1.StatefulSet, *spiffev1alpha1.ClusterStaticEntry:
+						t.Fatalf("cleanup failure did not stop subsequent reconciliation: %T", obj)
+					}
+				}
 			}
 			if err := backing.Get(ctx, client.ObjectKeyFromObject(obsolete), &spiffev1alpha1.ClusterStaticEntry{}); err != nil {
 				t.Fatalf("expected obsolete entry to remain: %v", err)
@@ -2467,18 +2521,16 @@ func TestReconcileLastDownstreamClusterRemoval(t *testing.T) {
 					t.Fatalf("reconciliation failure must be returned for retry, got %v", err)
 				}
 				ready := apimeta.FindStatusCondition(current.Status.Conditions, v1alpha1.Ready)
-				wantReason := v1alpha1.ReasonInProgress
 				if failureMode == configMapFailure {
-					wantReason = v1alpha1.ReasonFailed
-					if fc.ListCallCount() != cleanupCalls {
-						t.Fatal("cleanup ran before the ConfigMap failure was resolved")
+					if fc.ListCallCount() != cleanupCalls+1 {
+						t.Fatal("ConfigMap failure prevented cleanup of removed clusters")
 					}
 				}
 				if !apimeta.IsStatusConditionFalse(current.Status.Conditions, v1alpha1.Ready) {
-					t.Fatalf("expected an unready server during configuration failure or rollout, got %+v", ready)
+					t.Fatalf("expected an unready server during configuration or cleanup failure, got %+v", ready)
 				}
-				if ready.Reason != wantReason {
-					t.Fatalf("expected configuration failure or rollout readiness, got %+v", ready)
+				if ready.Reason != v1alpha1.ReasonFailed {
+					t.Fatalf("expected configuration or cleanup failure readiness, got %+v", ready)
 				}
 			}
 			// Cleanup must succeed on retry, even while the StatefulSet is still unready.
@@ -2583,7 +2635,7 @@ func TestReconcileRegistrationFailureRecovery(t *testing.T) {
 				fc.UpdateReturns(failure)
 			case nestedTestList:
 				fc.ListReturns(failure)
-				wantReason = v1alpha1.ReasonReady
+				wantReason = v1alpha1.ReasonFailed
 			case nestedTestDelete:
 				obsolete := backing.objects[nestedStoreKey(entry)].DeepCopyObject().(client.Object)
 				obsolete.SetName("nested-spire-offboarded-node-alias")
@@ -2591,7 +2643,7 @@ func TestReconcileRegistrationFailureRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				fc.DeleteReturns(failure)
-				wantReason = v1alpha1.ReasonReady
+				wantReason = v1alpha1.ReasonFailed
 			}
 			reconcile(failure, wantReason)
 			statusWrites := fc.StatusUpdateWithRetryCallCount()
@@ -2601,9 +2653,9 @@ func TestReconcileRegistrationFailureRecovery(t *testing.T) {
 			}
 
 			if operation == nestedTestList || operation == nestedTestDelete {
-				// Cleanup failure must not hide an unhealthy StatefulSet.
+				// Cleanup remains the first blocker, regardless of StatefulSet health.
 				backing.objects[stsKey].(*appsv1.StatefulSet).Status.ReadyReplicas = 0
-				reconcile(failure, v1alpha1.ReasonInProgress)
+				reconcile(failure, v1alpha1.ReasonFailed)
 			}
 
 			// Recovery must still honor another component's readiness.
@@ -2645,8 +2697,7 @@ func TestDownstreamReconcileCredentialRetry(t *testing.T) {
 			}
 			request := ctrl.Request{NamespacedName: types.NamespacedName{Name: spireServerResourceName}}
 			result, err := r.Reconcile(ctx, request)
-			wantError := mode == nestedTestMissing || mode == nestedTestEmpty
-			if (err != nil) != wantError {
+			if err != nil {
 				t.Fatalf("unexpected validation error: %v", err)
 			}
 			wantReason := utils.ConditionReasonConfigurationValid
@@ -2658,8 +2709,12 @@ func TestDownstreamReconcileCredentialRetry(t *testing.T) {
 			case nestedTestLocalCollision:
 				wantReason = nestedTestClusterNameConflict
 			}
-			if result.RequeueAfter != 0 {
-				t.Fatalf("expected retry through the returned error, got %+v", result)
+			wantResult := ctrl.Result{}
+			if mode == nestedTestMissing || mode == nestedTestEmpty {
+				wantResult.RequeueAfter = time.Minute
+			}
+			if result != wantResult {
+				t.Fatalf("incorrect retry for validation result: got %+v, want %+v", result, wantResult)
 			}
 			_, updated, _ := fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
 			condition := apimeta.FindStatusCondition(updated.(*v1alpha1.SpireServer).Status.Conditions, ConfigurationValid)
@@ -2672,7 +2727,7 @@ func TestDownstreamReconcileCredentialRetry(t *testing.T) {
 			if !strings.Contains(condition.Message, "east") || !strings.Contains(condition.Message, nestedTestSecretName) {
 				t.Fatalf("diagnostic must identify cluster and expected Secret: %s", condition.Message)
 			}
-			// Fix the invalid input, then simulate the error-triggered retry.
+			// Fix the invalid input, then simulate the scheduled retry.
 			secret.Data = map[string][]byte{downstreamKubeConfigKey: nestedKubeconfig(t, nestedTestToken)}
 			if mode == nestedTestMissing {
 				err = backing.Create(ctx, secret)
@@ -2742,9 +2797,13 @@ func TestUpstreamTrustBundleLifecycle(t *testing.T) {
 				return nil
 			}
 			manager := status.NewManager(fake)
-			err := r.validateUpstreamTrustBundleSecret(context.Background(), server, manager)
-			if (err == nil) != tc.ready {
-				t.Fatalf("error=%v, want valid=%v", err, tc.ready)
+			ready, err := r.validateUpstreamTrustBundleSecret(context.Background(), server, manager)
+			wantError := tc.readErr != nil && !kerrors.IsNotFound(tc.readErr)
+			if ready != tc.ready || (err != nil) != wantError {
+				t.Fatalf("valid=%t, error=%v, want valid=%t, API error=%t", ready, err, tc.ready, wantError)
+			}
+			if wantError && !errors.Is(err, tc.readErr) {
+				t.Fatalf("API error was not preserved: %v", err)
 			}
 			if err := manager.ApplyStatus(context.Background(), server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
 				t.Fatal(err)
@@ -2888,30 +2947,36 @@ func TestReconcileUpstreamLifecycle(t *testing.T) {
 	if serverConfig == nil || serverConfig.Status != metav1.ConditionTrue {
 		t.Fatalf("upstream ConfigMap failure changed server ConfigMap availability: %+v", serverConfig)
 	}
-	// A cleanup error on the next pass must not mask the unresolved ConfigMap failure.
+	// Cleanup fails first, so report it and stop before reaching the ConfigMap failure.
 	cleanupErr := errors.New("registration cleanup temporarily unavailable")
 	fake.ListReturns(cleanupErr)
 	cleanupCalls := fake.ListCallCount()
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}); !errors.Is(err, configMapErr) {
-		t.Fatalf("cleanup masked the upstream ConfigMap failure: %v", err)
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}); !errors.Is(err, cleanupErr) || errors.Is(err, configMapErr) {
+		t.Fatalf("expected only the cleanup error: %v", err)
 	}
-	if fake.ListCallCount() != cleanupCalls {
-		t.Fatal("cleanup ran before required configuration reconciliation completed")
+	if fake.ListCallCount() != cleanupCalls+1 {
+		t.Fatal("cleanup was not attempted before configuration reconciliation")
+	}
+	ready = apimeta.FindStatusCondition(objects[keyFor(server)].(*v1alpha1.SpireServer).Status.Conditions, v1alpha1.Ready)
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != v1alpha1.ReasonFailed || !strings.Contains(ready.Message, cleanupErr.Error()) {
+		t.Fatalf("readiness did not report the cleanup failure: %+v", ready)
+	}
+	// After cleanup recovers, the remaining ConfigMap failure must still be reported.
+	fake.ListReturns(nil)
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}); !errors.Is(err, configMapErr) {
+		t.Fatalf("expected upstream ConfigMap failure after cleanup recovery: %v", err)
 	}
 	ready = apimeta.FindStatusCondition(objects[keyFor(server)].(*v1alpha1.SpireServer).Status.Conditions, v1alpha1.Ready)
 	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "UpstreamAgentConfigMapReconcileFailed" {
-		t.Fatalf("readiness lost the unresolved upstream ConfigMap failure: %+v", ready)
+		t.Fatalf("cleanup recovery hid the upstream ConfigMap failure: %+v", ready)
 	}
 	fake.GetStub = get
 	objects[stsKey].(*appsv1.StatefulSet).Status.ReadyReplicas = 0
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}); !errors.Is(err, cleanupErr) {
-		t.Fatalf("expected cleanup retry after configuration recovery, got %v", err)
-	}
+	reconcile()
 	ready = apimeta.FindStatusCondition(objects[keyFor(server)].(*v1alpha1.SpireServer).Status.Conditions, v1alpha1.Ready)
 	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != v1alpha1.ReasonInProgress {
 		t.Fatalf("upstream ConfigMap recovery hid an unready StatefulSet: %+v", ready)
 	}
-	fake.ListReturns(nil)
 	objects[stsKey].(*appsv1.StatefulSet).Status.ReadyReplicas = 1
 	reconcile()
 	ready = apimeta.FindStatusCondition(objects[keyFor(server)].(*v1alpha1.SpireServer).Status.Conditions, v1alpha1.Ready)
@@ -2957,12 +3022,12 @@ func TestReconcileUpstreamLifecycle(t *testing.T) {
 	}
 }
 
-// A single invalid input must block all operand writes, both on first install
-// and when an existing installation is reconciled after a configuration change.
-func TestReconcileConfigurationAllOrNothing(t *testing.T) {
+// Invalid Secrets block dependent resources on first install and on later updates,
+// while independent resources can still be created or repaired.
+func TestReconcileSecretValidationGate(t *testing.T) {
 	for _, existing := range []bool{false, true} {
 		for _, scenario := range []string{
-			"missing kubeconfig", "empty kubeconfig", "missing trust bundle", "invalid trust bundle",
+			"missing kubeconfig", "empty kubeconfig", "missing trust bundle", "empty trust bundle", "invalid trust bundle",
 		} {
 			t.Run(fmt.Sprintf("existing=%t/%s", existing, scenario), func(t *testing.T) {
 				t.Setenv("CREATE_ONLY_MODE", "false")
@@ -2972,6 +3037,10 @@ func TestReconcileConfigurationAllOrNothing(t *testing.T) {
 				server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = append(
 					server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters, v1alpha1.DownstreamCluster{Name: "west"})
 				server.Spec.UpstreamAuthority = upstreamTestServer().Spec.UpstreamAuthority.DeepCopy()
+				server.Spec.Federation = &v1alpha1.FederationConfig{
+					ManagedRoute:   "true",
+					BundleEndpoint: v1alpha1.BundleEndpointConfig{Profile: v1alpha1.HttpsSpiffeProfile},
+				}
 				parent.Name, parent.UID = "cluster", testParentUID
 				parent.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "ZeroTrustWorkloadIdentityManager"}
 				r, fc, backing := nestedReconciler(t)
@@ -3003,6 +3072,12 @@ func TestReconcileConfigurationAllOrNothing(t *testing.T) {
 					if _, err := r.Reconcile(ctx, request); err != nil {
 						t.Fatal(err)
 					}
+					for _, obj := range backing.objects {
+						switch obj.(type) {
+						case *corev1.ServiceAccount, *corev1.Service, *rbacv1.ClusterRole, *admissionv1.ValidatingWebhookConfiguration, *routev1.Route:
+							obj.SetLabels(nil)
+						}
+					}
 				}
 				wantReason := ""
 				switch scenario {
@@ -3015,34 +3090,59 @@ func TestReconcileConfigurationAllOrNothing(t *testing.T) {
 				case "missing trust bundle":
 					delete(backing.objects, nestedStoreKey(bundle))
 					wantReason = reasonTrustBundleMissing
+				case "empty trust bundle":
+					backing.objects[nestedStoreKey(bundle)].(*corev1.Secret).Data = nil
+					wantReason = reasonTrustBundleMissing
 				case "invalid trust bundle":
 					backing.objects[nestedStoreKey(bundle)].(*corev1.Secret).Data[upstreamAgentBundleKey] = []byte("invalid-sensitive-bundle")
 					wantReason = reasonTrustBundleInvalid
 				}
 				creates, updates, deletes := fc.CreateCallCount(), fc.UpdateCallCount(), fc.DeleteCallCount()
-				result, err := r.Reconcile(ctx, request)
-				if err == nil || result != (ctrl.Result{}) {
-					t.Fatalf("expected a returned validation error for controller-runtime retry, got %+v, %v", result, err)
+				assertSecretRetry(t, r, request)
+				written := map[string]bool{}
+				checkWrite := func(obj client.Object) {
+					t.Helper()
+					switch obj.(type) {
+					case *corev1.ConfigMap, *appsv1.StatefulSet, *spiffev1alpha1.ClusterStaticEntry:
+						t.Fatalf("invalid Secret allowed a dependent resource write: %T %s", obj, obj.GetName())
+					}
+					written[fmt.Sprintf("%T", obj)] = true
 				}
-				if creates != fc.CreateCallCount() || updates != fc.UpdateCallCount() || deletes != fc.DeleteCallCount() {
-					t.Fatal("validation failure allowed resource creation, updates or cleanup")
+				for i := creates; i < fc.CreateCallCount(); i++ {
+					_, obj, _ := fc.CreateArgsForCall(i)
+					checkWrite(obj)
+				}
+				for i := updates; i < fc.UpdateCallCount(); i++ {
+					_, obj, _ := fc.UpdateArgsForCall(i)
+					checkWrite(obj)
+				}
+				for _, obj := range []client.Object{&corev1.ServiceAccount{}, &corev1.Service{}, &rbacv1.ClusterRole{}, &admissionv1.ValidatingWebhookConfiguration{}, &routev1.Route{}} {
+					if !written[fmt.Sprintf("%T", obj)] {
+						t.Fatalf("invalid Secret blocked independent resource reconciliation: %T", obj)
+					}
+				}
+				if fc.DeleteCallCount() != deletes {
+					t.Fatal("configured clusters must retain their registrations")
 				}
 				_, obj, _ := fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
 				conditions := obj.(*v1alpha1.SpireServer).Status.Conditions
 				assertConfigurationFailure(t, conditions, wantReason)
-				if existing {
-					ttlCondition := apimeta.FindStatusCondition(conditions, TTLConfigurationValid)
-					if ttlCondition == nil || ttlCondition.Status != metav1.ConditionTrue || ttlCondition.Reason != "TTLValidationSucceeded" {
-						t.Fatalf("nested validation removed or changed the existing TTL condition: %+v", ttlCondition)
-					}
+				ttlCondition := apimeta.FindStatusCondition(conditions, TTLConfigurationValid)
+				if ttlCondition == nil || ttlCondition.Status != metav1.ConditionTrue || ttlCondition.Reason != "TTLValidationSucceeded" {
+					t.Fatalf("TTL validation was skipped: %+v", ttlCondition)
 				}
 
-				// Restore the invalid input and simulate the error-triggered retry.
+				// Repeated input failures must retain the same retry interval.
+				for attempt := 0; attempt < 3; attempt++ {
+					assertSecretRetry(t, r, request)
+				}
+
+				// Restore the invalid input and simulate the scheduled retry.
 				for _, obj := range []client.Object{secret, bundle} {
 					backing.objects[nestedStoreKey(obj)] = obj.DeepCopyObject().(client.Object)
 				}
-				if _, err := r.Reconcile(ctx, request); err != nil {
-					t.Fatalf("restored configuration did not recover: %v", err)
+				if result, err := r.Reconcile(ctx, request); err != nil || result != (ctrl.Result{}) {
+					t.Fatalf("restored configuration did not stop Secret polling: %+v, %v", result, err)
 				}
 				_, obj, _ = fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
 				condition := apimeta.FindStatusCondition(obj.(*v1alpha1.SpireServer).Status.Conditions, ConfigurationValid)
@@ -3050,6 +3150,157 @@ func TestReconcileConfigurationAllOrNothing(t *testing.T) {
 					t.Fatalf("configuration failure did not clear: %+v", condition)
 				}
 				assertReconciledNestedConfiguration(t, backing, server, []string{secret.Name, otherSecret.Name, bundle.Name})
+			})
+		}
+	}
+}
+
+func assertSecretRetry(t *testing.T, r *SpireServerReconciler, request ctrl.Request) {
+	t.Helper()
+	result, err := r.Reconcile(context.Background(), request)
+	if err != nil || result != (ctrl.Result{RequeueAfter: time.Minute}) {
+		t.Fatalf("expected a one-minute Secret retry, got %+v, %v", result, err)
+	}
+}
+
+func TestReconcileTTLBeforeSecrets(t *testing.T) {
+	for _, upstream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("upstream=%t", upstream), func(t *testing.T) {
+			ctx := context.Background()
+			server, parent := nestedFixture()
+			if upstream {
+				server.Spec.NodeAttestor = nil
+				server.Spec.UpstreamAuthority = upstreamTestServer().Spec.UpstreamAuthority.DeepCopy()
+			}
+			server.Spec.CAValidity.Duration = 30 * time.Minute
+			server.Status.Conditions = []metav1.Condition{{Type: TTLConfigurationValid, Status: metav1.ConditionTrue}}
+			parent.Name, parent.UID = spireServerResourceName, testParentUID
+			parent.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "ZeroTrustWorkloadIdentityManager"}
+			r, fc, backing := nestedReconciler(t)
+			if err := controllerutil.SetControllerReference(parent, server, r.scheme); err != nil {
+				t.Fatal(err)
+			}
+			for _, obj := range []client.Object{server, parent} {
+				if err := backing.Create(ctx, obj); err != nil {
+					t.Fatal(err)
+				}
+			}
+			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(server)}
+			if result, err := r.Reconcile(ctx, request); err != nil || result != (ctrl.Result{}) {
+				t.Fatalf("invalid TTL must stop without retrying missing Secrets: %+v, %v", result, err)
+			}
+			if fc.CreateCallCount() != 0 || fc.UpdateCallCount() != 0 || fc.ListCallCount() != 0 || fc.DeleteCallCount() != 0 {
+				t.Fatal("invalid TTL allowed operand reconciliation or pruning")
+			}
+			for i := 0; i < fc.GetCallCount(); i++ {
+				_, _, obj := fc.GetArgsForCall(i)
+				if _, ok := obj.(*corev1.Secret); ok {
+					t.Fatal("Secret validation ran before TTL validation")
+				}
+			}
+			_, updated, _ := fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
+			conditions := updated.(*v1alpha1.SpireServer).Status.Conditions
+			if !apimeta.IsStatusConditionFalse(conditions, TTLConfigurationValid) || !apimeta.IsStatusConditionFalse(conditions, v1alpha1.Ready) {
+				t.Fatalf("invalid TTL retained a stale successful condition: %+v", conditions)
+			}
+
+			backing.objects[nestedStoreKey(server)].(*v1alpha1.SpireServer).Spec.CAValidity.Duration = 24 * time.Hour
+			if result, err := r.Reconcile(ctx, request); err != nil || result != (ctrl.Result{RequeueAfter: time.Minute}) {
+				t.Fatalf("fixing the TTL must start polling for the missing Secret: %+v, %v", result, err)
+			}
+			_, updated, _ = fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
+			conditions = updated.(*v1alpha1.SpireServer).Status.Conditions
+			if !apimeta.IsStatusConditionTrue(conditions, TTLConfigurationValid) || !apimeta.IsStatusConditionFalse(conditions, ConfigurationValid) {
+				t.Fatalf("TTL recovery did not expose Secret validation: %+v", conditions)
+			}
+		})
+	}
+}
+
+func TestReconcilePrunesBeforeSecretValidation(t *testing.T) {
+	for _, upstream := range []bool{false, true} {
+		for _, mode := range []string{"managed", nestedTestCreateOnly, nestedTestList} {
+			t.Run(fmt.Sprintf("upstream=%t/%s", upstream, mode), func(t *testing.T) {
+				t.Setenv("CREATE_ONLY_MODE", strconv.FormatBool(mode == nestedTestCreateOnly))
+				ctx := context.Background()
+				server, parent := nestedFixture()
+				removedCluster := server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0].Name
+				server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = append(
+					server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters, v1alpha1.DownstreamCluster{Name: nestedTestSecondCluster})
+				parent.Name, parent.UID = spireServerResourceName, testParentUID
+				parent.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "ZeroTrustWorkloadIdentityManager"}
+				r, fc, backing := nestedReconciler(t)
+				entries := downstreamEntries(server, parent)
+				for _, entry := range entries {
+					if err := controllerutil.SetControllerReference(server, entry, r.scheme); err != nil {
+						t.Fatal(err)
+					}
+					if err := backing.Create(ctx, entry); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Remove east while west lacks credentials, or remove every cluster
+				// while this server's own upstream trust bundle is missing.
+				server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = []v1alpha1.DownstreamCluster{{Name: nestedTestSecondCluster}}
+				wantReason := nestedTestKubeConfigMissing
+				if upstream {
+					server.Spec.NodeAttestor = nil
+					server.Spec.UpstreamAuthority = upstreamTestServer().Spec.UpstreamAuthority.DeepCopy()
+					wantReason = reasonTrustBundleMissing
+				}
+				if err := controllerutil.SetControllerReference(parent, server, r.scheme); err != nil {
+					t.Fatal(err)
+				}
+				for _, obj := range []client.Object{server, parent} {
+					if err := backing.Create(ctx, obj); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cleanupErr := errors.New("registration list unavailable")
+				if mode == nestedTestList {
+					fc.ListReturns(cleanupErr)
+				}
+				fc.GetStub = func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+					if _, ok := obj.(*corev1.Secret); ok && fc.ListCallCount() == 0 {
+						t.Fatal("Secret validation ran before pruning")
+					}
+					return backing.Get(ctx, key, obj)
+				}
+				result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(server)})
+				if mode == nestedTestList {
+					if !errors.Is(err, cleanupErr) || result != (ctrl.Result{}) {
+						t.Fatalf("cleanup API failure must take precedence over Secret polling: %+v, %v", result, err)
+					}
+				} else if err != nil || result != (ctrl.Result{RequeueAfter: time.Minute}) {
+					t.Fatalf("missing Secret must schedule a one-minute retry: %+v, %v", result, err)
+				}
+				_, updated, _ := fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
+				conditions := updated.(*v1alpha1.SpireServer).Status.Conditions
+				if mode == nestedTestList {
+					assertCleanupFailure(t, conditions, cleanupErr)
+					for i := 0; i < fc.GetCallCount(); i++ {
+						_, _, obj := fc.GetArgsForCall(i)
+						if _, ok := obj.(*corev1.Secret); ok {
+							t.Fatal("cleanup failure did not stop Secret validation")
+						}
+					}
+				} else {
+					assertConfigurationFailure(t, conditions, wantReason)
+				}
+				for _, entry := range entries {
+					removed := upstream || entry.Labels[downstreamClusterLabel] == removedCluster
+					wantDeleted := removed && mode == "managed"
+					err := backing.Get(ctx, client.ObjectKeyFromObject(entry), &spiffev1alpha1.ClusterStaticEntry{})
+					if wantDeleted && !kerrors.IsNotFound(err) || !wantDeleted && err != nil {
+						t.Fatalf("entry %s: wantDeleted=%t, error=%v", entry.Name, wantDeleted, err)
+					}
+				}
+				if mode == nestedTestList {
+					fc.ListStub = backing.List
+					assertSecretRetry(t, r, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(server)})
+					_, updated, _ := fc.StatusUpdateWithRetryArgsForCall(fc.StatusUpdateWithRetryCallCount() - 1)
+					assertConfigurationFailure(t, updated.(*v1alpha1.SpireServer).Status.Conditions, wantReason)
+				}
 			})
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -146,11 +147,6 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, nil
 	}
 
-	valid, err := r.validateNestedSpireConfiguration(ctx, &server, statusMgr, &ztwim)
-	if err != nil || !valid {
-		return ctrl.Result{}, err
-	}
-
 	// Perform TTL validation
 	if err := r.handleTTLValidation(ctx, &server, statusMgr); err != nil {
 		return ctrl.Result{}, nil
@@ -181,7 +177,24 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
-	// Configuration has been validated for every cluster before applying resources.
+	// Prune removed clusters independently of credentials for the remaining clusters.
+	if err := r.pruneDownstreamEntries(ctx, &server, &ztwim, createOnlyMode); err != nil {
+		r.log.Error(err, "Failed to clean up obsolete downstream registrations")
+		statusMgr.AddCondition(v1alpha1.Ready, v1alpha1.ReasonFailed,
+			fmt.Sprintf("Failed to clean up obsolete downstream registrations: %v", err), metav1.ConditionFalse)
+		return ctrl.Result{}, err
+	}
+
+	valid, err := r.validateNestedSpireSecrets(ctx, &server, statusMgr)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !valid {
+		// Secrets are not watched; poll expected input failures without error backoff.
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	}
+
+	// Validate every nested Secret before applying registrations, ConfigMaps or the StatefulSet.
 	if err := r.reconcileDownstreamEntries(ctx, &server, &ztwim, statusMgr, createOnlyMode); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -222,12 +235,6 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	// Reconcile StatefulSet
 	if err := r.reconcileStatefulSet(ctx, &server, statusMgr, createOnlyMode, spireServerConfigMapHash, spireControllerManagerConfigMapHash, upstreamConfigHash); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	// Prune after readiness checks, including when the last downstream cluster is removed.
-	if err := r.pruneDownstreamEntries(ctx, &server, &ztwim, createOnlyMode); err != nil {
-		r.log.Error(err, "Failed to clean up obsolete downstream registrations")
 		return ctrl.Result{}, err
 	}
 
@@ -332,6 +339,10 @@ func (r *SpireServerReconciler) validateConfiguration(ctx context.Context, serve
 		}
 	}
 
+	if err := r.validateDownstreamClusters(server, ztwim, statusMgr); err != nil {
+		return err
+	}
+
 	// Only set to true if the condition previously existed as false
 	existingCondition := apimeta.FindStatusCondition(server.Status.ConditionalStatus.Conditions, ConfigurationValid)
 	if existingCondition != nil && existingCondition.Status == metav1.ConditionFalse {
@@ -342,17 +353,15 @@ func (r *SpireServerReconciler) validateConfiguration(ctx context.Context, serve
 	return nil
 }
 
-// validateNestedSpireConfiguration validates nested SPIRE before applying any resources.
-// A false result stops reconciliation; an error additionally schedules a retry.
-func (r *SpireServerReconciler) validateNestedSpireConfiguration(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager, ztwim *v1alpha1.ZeroTrustWorkloadIdentityManager) (bool, error) {
-	valid, err := r.validateDownstreamClusters(ctx, server, ztwim, statusMgr)
+// validateNestedSpireSecrets checks Secrets before applying nested registrations,
+// ConfigMaps or the StatefulSet. Missing or invalid inputs return false without an error;
+// unexpected API failures return an error for controller-runtime backoff.
+func (r *SpireServerReconciler) validateNestedSpireSecrets(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager) (bool, error) {
+	valid, err := r.validateDownstreamSecrets(ctx, server, statusMgr)
 	if err != nil || !valid {
 		return false, err
 	}
-	if err := r.validateUpstreamTrustBundleSecret(ctx, server, statusMgr); err != nil {
-		return false, err
-	}
-	return true, nil
+	return r.validateUpstreamTrustBundleSecret(ctx, server, statusMgr)
 }
 
 // validateCommonConfig validates common configuration fields (affinity, tolerations, nodeSelector, resources, labels)
@@ -432,10 +441,10 @@ func (r *SpireServerReconciler) handleTTLValidation(ctx context.Context, server 
 	return nil
 }
 
-// validateUpstreamTrustBundleSecret checks bootstrap trust before any resources are reconciled.
-func (r *SpireServerReconciler) validateUpstreamTrustBundleSecret(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager) error {
+// validateUpstreamTrustBundleSecret checks bootstrap trust before applying dependent resources.
+func (r *SpireServerReconciler) validateUpstreamTrustBundleSecret(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager) (bool, error) {
 	if !hasSpireUpstream(server) {
-		return nil
+		return true, nil
 	}
 	key := types.NamespacedName{Name: server.Spec.UpstreamAuthority.Spire.TrustBundleSecret, Namespace: utils.GetOperatorNamespace()}
 	var secret corev1.Secret
@@ -446,18 +455,21 @@ func (r *SpireServerReconciler) validateUpstreamTrustBundleSecret(ctx context.Co
 		}
 		err = fmt.Errorf("read upstream trust bundle Secret %s: %w", key, err)
 		statusMgr.AddCondition(ConfigurationValid, reason, err.Error(), metav1.ConditionFalse)
-		return err
+		if kerrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
 	}
 	bundle := secret.Data[upstreamAgentBundleKey]
 	if len(bundle) == 0 {
 		err := fmt.Errorf("secret %s must contain non-empty %s", key, upstreamAgentBundleKey)
 		statusMgr.AddCondition(ConfigurationValid, reasonTrustBundleMissing, err.Error(), metav1.ConditionFalse)
-		return err
+		return false, nil
 	}
 	if err := validateUpstreamTrustBundle(bundle); err != nil {
 		err = fmt.Errorf("secret %s has an invalid %s: %w", key, upstreamAgentBundleKey, err)
 		statusMgr.AddCondition(ConfigurationValid, reasonTrustBundleInvalid, err.Error(), metav1.ConditionFalse)
-		return err
+		return false, nil
 	}
-	return nil
+	return true, nil
 }

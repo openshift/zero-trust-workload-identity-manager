@@ -180,31 +180,58 @@ func TestPruneDownstreamEntriesDisabled(t *testing.T) {
 }
 
 func TestValidateDownstreamClusters(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		clusters []v1alpha1.DownstreamCluster
+		reason   string
+	}{
+		{name: "valid cluster name", clusters: []v1alpha1.DownstreamCluster{{Name: "east"}}},
+		{name: "none"},
+		{name: "invalid name", clusters: []v1alpha1.DownstreamCluster{{Name: nestedTestInvalidName}}, reason: nestedTestInvalidCluster},
+		{name: "long name", clusters: []v1alpha1.DownstreamCluster{{Name: strings.Repeat("a", 64)}}, reason: nestedTestInvalidCluster},
+		{name: "duplicate", clusters: []v1alpha1.DownstreamCluster{{Name: "east"}, {Name: "east"}}, reason: nestedTestInvalidCluster},
+		{name: nestedTestLocalCollision, clusters: []v1alpha1.DownstreamCluster{{Name: "local"}}, reason: nestedTestClusterNameConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, parent := nestedFixture()
+			server.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = tc.clusters
+			before := server.DeepCopy()
+			r, fc, _ := nestedReconciler(t)
+			manager := status.NewManager(fc)
+			if err := r.validateDownstreamClusters(server, parent, manager); (err != nil) != (tc.reason != "") {
+				t.Fatalf("unexpected validation error: %v", err)
+			}
+			if fc.GetCallCount() != 0 || fc.CreateCallCount() != 0 || fc.UpdateCallCount() != 0 || fc.DeleteCallCount() != 0 {
+				t.Fatal("CR validation must not read Secrets or apply resources")
+			}
+			if !reflect.DeepEqual(before.Spec, server.Spec) {
+				t.Fatal("validation mutated the desired spec")
+			}
+			if err := manager.ApplyStatus(context.Background(), server, nil, func() *v1alpha1.ConditionalStatus {
+				return &server.Status.ConditionalStatus
+			}); err != nil {
+				t.Fatal(err)
+			}
+			condition := apimeta.FindStatusCondition(server.Status.Conditions, ConfigurationValid)
+			if tc.reason != "" && (condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != tc.reason) {
+				t.Fatalf("incorrect validation condition: %+v", condition)
+			}
+		})
+	}
+}
+
+func TestValidateDownstreamSecrets(t *testing.T) {
 	cases := []struct {
 		name     string
 		change   func(*v1alpha1.SpireServer, *corev1.Secret)
 		reason   string
 		apiError bool
-		retry    bool
 	}{
 		{name: "valid credential"},
-		{name: nestedTestMissing, reason: nestedTestKubeConfigMissing, retry: true, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) { s.Name = nestedTestOther }},
-		{name: "missing key", reason: nestedTestKubeConfigInvalid, retry: true, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) { s.Data = nil }},
-		{name: "empty key", reason: nestedTestKubeConfigInvalid, retry: true, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) {
+		{name: nestedTestMissing, reason: nestedTestKubeConfigMissing, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) { s.Name = nestedTestOther }},
+		{name: "missing key", reason: nestedTestKubeConfigInvalid, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) { s.Data = nil }},
+		{name: "empty key", reason: nestedTestKubeConfigInvalid, change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) {
 			s.Data[downstreamKubeConfigKey] = nil
-		}},
-		{name: nestedTestLocalCollision, reason: nestedTestClusterNameConflict, change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
-			s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0].Name = "local"
-		}},
-		{name: "invalid name", reason: nestedTestInvalidCluster, change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
-			s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0].Name = nestedTestInvalidName
-		}},
-		{name: "duplicate", reason: nestedTestInvalidCluster, change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
-			s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = append(s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters, s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters[0])
-		}},
-		{name: nestedTestInvalidCRAndSecret, reason: nestedTestInvalidCluster, change: func(s *v1alpha1.SpireServer, secret *corev1.Secret) {
-			s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = append(s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters, v1alpha1.DownstreamCluster{Name: nestedTestInvalidName})
-			secret.Name = nestedTestOther
 		}},
 		{name: "nonempty malformed data is delegated to SPIRE", change: func(_ *v1alpha1.SpireServer, s *corev1.Secret) {
 			s.Data[downstreamKubeConfigKey] = []byte("not a kubeconfig")
@@ -213,7 +240,7 @@ func TestValidateDownstreamClusters(t *testing.T) {
 		{name: "empty external attestor", change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
 			s.Spec.NodeAttestor.ExternalK8sPSAT = &v1alpha1.ExternalK8sPSATConfig{}
 		}},
-		{name: "one invalid of two", reason: nestedTestKubeConfigMissing, retry: true, change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
+		{name: "one invalid of two", reason: nestedTestKubeConfigMissing, change: func(s *v1alpha1.SpireServer, _ *corev1.Secret) {
 			s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters = append(s.Spec.NodeAttestor.ExternalK8sPSAT.Clusters, v1alpha1.DownstreamCluster{Name: nestedTestSecondCluster})
 		}},
 		{name: "API failure", apiError: true},
@@ -221,7 +248,7 @@ func TestValidateDownstreamClusters(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			server, parent := nestedFixture()
+			server, _ := nestedFixture()
 			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: nestedTestSecretName, Namespace: nestedTestNamespace}, Data: map[string][]byte{downstreamKubeConfigKey: nestedKubeconfig(t, nestedTestToken)}}
 			if tt.change != nil {
 				tt.change(server, secret)
@@ -232,12 +259,9 @@ func TestValidateDownstreamClusters(t *testing.T) {
 				fc.GetReturns(kerrors.NewServiceUnavailable("unavailable"))
 			}
 			manager := status.NewManager(fc)
-			valid, err := r.validateDownstreamClusters(context.Background(), server, parent, manager)
-			if valid != (tt.reason == "" && !tt.apiError) || (err != nil) != (tt.apiError || tt.retry) {
+			valid, err := r.validateDownstreamSecrets(context.Background(), server, manager)
+			if valid != (tt.reason == "" && !tt.apiError) || (err != nil) != tt.apiError {
 				t.Fatalf("unexpected validation result: valid=%t, error=%v", valid, err)
-			}
-			if !valid && err == nil && fc.GetCallCount() != 0 {
-				t.Fatal("invalid CR settings should stop before Secret reads")
 			}
 			// Validation must neither mutate the desired spec nor apply resources.
 			if fc.CreateCallCount() != 0 || fc.UpdateCallCount() != 0 || fc.DeleteCallCount() != 0 {
@@ -274,7 +298,7 @@ func TestDownstreamConfigurationLifecycle(t *testing.T) {
 	server, parent := nestedFixture()
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: nestedTestSecretName, Namespace: nestedTestNamespace}, Data: map[string][]byte{downstreamKubeConfigKey: nestedKubeconfig(t, "old-synthetic")}}
 	r, fc, backing := nestedReconciler(t, secret)
-	if valid, err := r.validateDownstreamClusters(ctx, server, parent, status.NewManager(fc)); err != nil || !valid {
+	if valid, err := r.validateDownstreamSecrets(ctx, server, status.NewManager(fc)); err != nil || !valid {
 		t.Fatalf("valid credential rejected: valid=%t, error=%v", valid, err)
 	}
 	firstCM, err := generateSpireServerConfigMap(&server.Spec, parent, nil)
@@ -290,7 +314,7 @@ func TestDownstreamConfigurationLifecycle(t *testing.T) {
 	if err := backing.Update(ctx, secret); err != nil {
 		t.Fatal(err)
 	}
-	if valid, err := r.validateDownstreamClusters(ctx, server, parent, status.NewManager(fc)); err != nil || !valid {
+	if valid, err := r.validateDownstreamSecrets(ctx, server, status.NewManager(fc)); err != nil || !valid {
 		t.Fatalf("rotated credential rejected: valid=%t, error=%v", valid, err)
 	}
 	rotatedCM, err := generateSpireServerConfigMap(&server.Spec, parent, nil)
@@ -1073,8 +1097,8 @@ func TestDownstreamCredentialRecovery(t *testing.T) {
 		if err := r.validateConfiguration(ctx, server, mgr, parent); err != nil {
 			t.Fatal(err)
 		}
-		valid, err := r.validateNestedSpireConfiguration(ctx, server, mgr, parent)
-		if valid != (want != nestedTestKubeConfigMissing) || (err != nil) != (want == nestedTestKubeConfigMissing) {
+		valid, err := r.validateNestedSpireSecrets(ctx, server, mgr)
+		if valid != (want != nestedTestKubeConfigMissing) || err != nil {
 			t.Fatalf("unexpected validation result: valid=%t, error=%v", valid, err)
 		}
 		if valid {
