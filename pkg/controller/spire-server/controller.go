@@ -52,8 +52,12 @@ const (
 	ValidatingWebhookAvailable       = "ValidatingWebhookAvailable"
 	RouteAvailable                   = "RouteAvailable"
 	ManagedGRPCRouteAvailable        = "ManagedGRPCRouteAvailable"
-	DownstreamClustersValid          = "DownstreamClustersValid"
-	UpstreamAgentAvailable           = "UpstreamAgentAvailable"
+)
+
+const (
+	// ConfigurationValid condition reasons for upstream trust bundle validation
+	reasonTrustBundleMissing = "TrustBundleMissing"
+	reasonTrustBundleInvalid = "TrustBundleInvalid"
 )
 
 // SpireServerReconciler reconciles a SpireServer object
@@ -95,9 +99,6 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	statusAtGet := server.Status.DeepCopy()
 	statusMgr := status.NewManager(r.ctrlClient)
-	if hasSpireUpstream(&server) {
-		statusMgr.AddCondition(UpstreamAgentAvailable, "UpstreamAgentNotReady", "Waiting for upstream agent reconciliation", metav1.ConditionFalse)
-	}
 	defer func() {
 		if err := statusMgr.ApplyStatus(ctx, &server, statusAtGet, func() *v1alpha1.ConditionalStatus {
 			return &server.Status.ConditionalStatus
@@ -176,14 +177,41 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
-	// Reconcile downstream clusters: validate, create entries, prune orphans.
-	effectiveServer, downstreamIssues, err := r.reconcileDownstreamClusters(ctx, &server, &ztwim, statusMgr, createOnlyMode)
+	// Prune removed clusters independently of credentials for the remaining clusters.
+	if err := r.pruneDownstreamEntries(ctx, &server, &ztwim, createOnlyMode); err != nil {
+		r.log.Error(err, "Failed to clean up obsolete downstream registrations")
+		statusMgr.AddCondition(v1alpha1.Ready, v1alpha1.ReasonFailed,
+			fmt.Sprintf("Failed to clean up obsolete downstream registrations: %v", err), metav1.ConditionFalse)
+		return ctrl.Result{}, err
+	}
+
+	// Route and NetworkPolicy repair do not depend on nested credentials.
+	if err := r.reconcileManagedGRPCRoute(ctx, &server, statusMgr, &ztwim, createOnlyMode); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.reconcileNetworkPolicies(ctx, &server, createOnlyMode); err != nil {
+		statusMgr.AddCondition(v1alpha1.Ready, v1alpha1.ReasonFailed,
+			fmt.Sprintf("NetworkPolicy reconcile failed: %v", err),
+			metav1.ConditionFalse)
+		return ctrl.Result{}, err
+	}
+
+	valid, err := r.validateNestedSpireSecrets(ctx, &server, statusMgr)
 	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !valid {
+		// Secrets are not watched; poll expected input failures without error backoff.
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	}
+
+	// Validate every nested Secret before applying registrations, ConfigMaps or the StatefulSet.
+	if err := r.reconcileDownstreamEntries(ctx, &server, &ztwim, statusMgr, createOnlyMode); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	// Reconcile ConfigMaps
-	spireServerConfigMapHash, err := r.reconcileSpireServerConfigMap(ctx, effectiveServer, statusMgr, &ztwim, r.tlsProfileSpec, createOnlyMode)
+	spireServerConfigMapHash, err := r.reconcileSpireServerConfigMap(ctx, &server, statusMgr, &ztwim, r.tlsProfileSpec, createOnlyMode)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -199,61 +227,17 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
-	if err := r.reconcileManagedGRPCRoute(ctx, &server, statusMgr, &ztwim, createOnlyMode); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if err := r.reconcileNetworkPolicies(ctx, &server, createOnlyMode); err != nil {
-		statusMgr.AddCondition(v1alpha1.Ready, v1alpha1.ReasonFailed,
-			fmt.Sprintf("NetworkPolicy reconcile failed: %v", err),
-			metav1.ConditionFalse)
-		return ctrl.Result{}, err
-	}
-
-	bundleReady, err := r.readUpstreamTrustBundle(ctx, &server, statusMgr)
-	if err != nil || !bundleReady {
-		return ctrl.Result{RequeueAfter: time.Minute}, err
-	}
-
 	upstreamConfigHash, err := r.reconcileUpstreamAgentConfigMap(ctx, &server, &ztwim, createOnlyMode)
 	if err != nil {
-		statusMgr.AddCondition(UpstreamAgentAvailable, "UpstreamAgentNotReady", err.Error(), metav1.ConditionFalse)
+		statusMgr.AddCondition(v1alpha1.Ready, "UpstreamAgentConfigMapReconcileFailed", err.Error(), metav1.ConditionFalse)
 		return ctrl.Result{}, err
 	}
 
 	// Reconcile StatefulSet
-	if err := r.reconcileStatefulSet(ctx, effectiveServer, statusMgr, createOnlyMode, spireServerConfigMapHash, spireControllerManagerConfigMapHash, upstreamConfigHash); err != nil {
+	if err := r.reconcileStatefulSet(ctx, &server, statusMgr, createOnlyMode, spireServerConfigMapHash, spireControllerManagerConfigMapHash, upstreamConfigHash); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if !hasSpireUpstream(&server) {
-		// Leave any previously created spire-agent-upstream ConfigMap in place; only
-		// drop the status condition once nested SPIRE is disabled (STS no longer mounts it).
-		if !createOnlyMode {
-			statusMgr.RemoveCondition(UpstreamAgentAvailable)
-		} else if apimeta.FindStatusCondition(server.Status.Conditions, UpstreamAgentAvailable) != nil {
-			statusMgr.AddCondition(UpstreamAgentAvailable, "UpstreamAgentNotReady", "Upstream agent disable is deferred in create-only mode", metav1.ConditionFalse)
-		}
-	} else {
-		expected := map[string]string{
-			spireServerStatefulSetSpireServerConfigHashAnnotationKey:            spireServerConfigMapHash,
-			spireServerStatefulSetSpireControllerManagerConfigHashAnnotationKey: spireControllerManagerConfigMapHash,
-			upstreamAgentConfigHashAnnotation:                                   upstreamConfigHash,
-		}
-		if err := r.reconcileUpstreamAgentAvailability(ctx, &server, statusMgr, expected); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-
-	// If any downstream cluster was excluded due to a missing or empty kubeconfig
-	// Secret, requeue after a minute so the controller picks it up once the admin
-	// creates it. Once the Secret exists and is mounted, SPIRE re-reads it on
-	// every attestation attempt - no reconcile needed for credential rotation.
-	for _, issue := range downstreamIssues {
-		if issue.reason == "KubeConfigMissing" || issue.reason == "KubeConfigInvalid" {
-			return ctrl.Result{RequeueAfter: time.Minute}, nil
-		}
-	}
 	return ctrl.Result{}, nil
 }
 
@@ -276,7 +260,6 @@ func (r *SpireServerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.SpireServer{}, builder.WithPredicates(utils.GenerationOrOwnerReferenceChangedPredicate)).
 		Named(utils.ZeroTrustWorkloadIdentityManagerSpireServerControllerName).
 		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(mapFunc), controllerManagedResourcePredicates).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.mapUpstreamPod), controllerManagedResourcePredicates).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(mapFunc), controllerManagedResourcePredicates).
 		Watches(&spiffev1alpha1.ClusterStaticEntry{}, handler.EnqueueRequestsFromMapFunc(mapFunc), controllerManagedResourcePredicates).
 		Watches(&corev1.ServiceAccount{}, handler.EnqueueRequestsFromMapFunc(mapFunc), controllerManagedResourcePredicates).
@@ -356,29 +339,53 @@ func (r *SpireServerReconciler) validateConfiguration(ctx context.Context, serve
 		}
 	}
 
-	// Only set to true if the condition previously existed as false
-	existingCondition := apimeta.FindStatusCondition(server.Status.ConditionalStatus.Conditions, ConfigurationValid)
-	if existingCondition != nil && existingCondition.Status == metav1.ConditionFalse {
-		statusMgr.AddCondition(ConfigurationValid, v1alpha1.ReasonReady,
-			"Configuration validation passed",
-			metav1.ConditionTrue)
+	if err := r.validateDownstreamClusters(server, ztwim, statusMgr); err != nil {
+		return err
+	}
+
+	// Nested configurations also require Secret validation before reporting success.
+	if !hasSpireUpstream(server) && len(sortedDownstreamClusters(&server.Spec)) == 0 {
+		statusMgr.AddCondition(ConfigurationValid, utils.ConditionReasonConfigurationValid,
+			"All configuration fields are valid", metav1.ConditionTrue)
 	}
 	return nil
 }
 
+// validateNestedSpireSecrets checks Secrets before applying nested registrations,
+// ConfigMaps or the StatefulSet. Missing or invalid inputs return false without an error;
+// unexpected API failures return an error for controller-runtime backoff.
+func (r *SpireServerReconciler) validateNestedSpireSecrets(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager) (bool, error) {
+	valid, err := r.validateDownstreamSecrets(ctx, server, statusMgr)
+	if err != nil || !valid {
+		return false, err
+	}
+	valid, err = r.validateUpstreamTrustBundleSecret(ctx, server, statusMgr)
+	if err != nil || !valid {
+		return false, err
+	}
+	// Configuration is valid only after both CR fields and required Secrets pass.
+	statusMgr.AddCondition(ConfigurationValid, utils.ConditionReasonConfigurationValid,
+		"All configuration fields are valid", metav1.ConditionTrue)
+	return true, nil
+}
+
 // validateCommonConfig validates common configuration fields (affinity, tolerations, nodeSelector, resources, labels)
 func (r *SpireServerReconciler) validateCommonConfig(server *v1alpha1.SpireServer, statusMgr *status.Manager) error {
-	return utils.ValidateAndUpdateStatus(
-		r.log,
-		statusMgr,
-		utils.ResourceKindSpireServer,
-		server.Name,
+	results := utils.ValidateCommonConfigWithDetails(
 		server.Spec.Affinity,
 		server.Spec.Tolerations,
 		server.Spec.NodeSelector,
 		server.Spec.Resources,
 		server.Spec.Labels,
 	)
+	if len(results) == 0 {
+		return nil
+	}
+	for _, result := range results {
+		r.log.Error(result.Error, fmt.Sprintf("%s validation failed", result.FieldName), "name", server.Name)
+		statusMgr.AddCondition(result.ConditionType, result.ConditionValue, result.ErrorMessage, metav1.ConditionFalse)
+	}
+	return fmt.Errorf("%s/%s validation failed: %w", utils.ResourceKindSpireServer, server.Name, results[0].Error)
 }
 
 // validateProxyConfiguration validates proxy configuration using shared validation logic
@@ -443,83 +450,33 @@ func (r *SpireServerReconciler) handleTTLValidation(ctx context.Context, server 
 	return nil
 }
 
-func (r *SpireServerReconciler) readUpstreamTrustBundle(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager) (bool, error) {
+// validateUpstreamTrustBundleSecret checks bootstrap trust before applying dependent resources.
+func (r *SpireServerReconciler) validateUpstreamTrustBundleSecret(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager) (bool, error) {
 	if !hasSpireUpstream(server) {
 		return true, nil
 	}
-	name := server.Spec.UpstreamAuthority.Spire.TrustBundleSecret
+	key := types.NamespacedName{Name: server.Spec.UpstreamAuthority.Spire.TrustBundleSecret, Namespace: utils.GetOperatorNamespace()}
 	var secret corev1.Secret
-	if err := r.ctrlClient.Get(ctx, types.NamespacedName{Name: name, Namespace: utils.GetOperatorNamespace()}, &secret); err != nil {
+	if err := r.ctrlClient.Get(ctx, key, &secret); err != nil {
 		if kerrors.IsNotFound(err) {
-			statusMgr.AddCondition(UpstreamAgentAvailable, "TrustBundleMissing", fmt.Sprintf("Secret %s/%s not found", utils.GetOperatorNamespace(), name), metav1.ConditionFalse)
+			statusMgr.AddCondition(ConfigurationValid, reasonTrustBundleMissing,
+				fmt.Sprintf("upstream trust bundle Secret %s not found", key), metav1.ConditionFalse)
 			return false, nil
 		}
-		statusMgr.AddCondition(UpstreamAgentAvailable, "UpstreamAgentNotReady", fmt.Sprintf("Unable to read upstream trust bundle Secret %s/%s: %v", utils.GetOperatorNamespace(), name, err), metav1.ConditionFalse)
+		err = fmt.Errorf("read upstream trust bundle Secret %s: %w", key, err)
+		statusMgr.AddCondition(ConfigurationValid, "TrustBundleReadFailed", err.Error(), metav1.ConditionFalse)
 		return false, err
 	}
 	bundle := secret.Data[upstreamAgentBundleKey]
 	if len(bundle) == 0 {
-		statusMgr.AddCondition(UpstreamAgentAvailable, "TrustBundleMissing", fmt.Sprintf("Secret %s must contain non-empty %s", name, upstreamAgentBundleKey), metav1.ConditionFalse)
+		statusMgr.AddCondition(ConfigurationValid, reasonTrustBundleMissing,
+			fmt.Sprintf("upstream trust bundle Secret %s must contain non-empty %s", key, upstreamAgentBundleKey), metav1.ConditionFalse)
 		return false, nil
 	}
 	if err := validateUpstreamTrustBundle(bundle); err != nil {
-		statusMgr.AddCondition(UpstreamAgentAvailable, "UpstreamAgentNotReady", fmt.Sprintf("Secret %s has an invalid %s: %v", name, upstreamAgentBundleKey, err), metav1.ConditionFalse)
+		statusMgr.AddCondition(ConfigurationValid, reasonTrustBundleInvalid,
+			fmt.Sprintf("upstream trust bundle Secret %s has an invalid %s: %v", key, upstreamAgentBundleKey, err), metav1.ConditionFalse)
 		return false, nil
 	}
 	return true, nil
-}
-
-func (r *SpireServerReconciler) mapUpstreamPod(_ context.Context, obj client.Object) []reconcile.Request {
-	owner := metav1.GetControllerOf(obj)
-	if obj.GetNamespace() != utils.GetOperatorNamespace() || obj.GetName() != "spire-server-0" || owner == nil || owner.Kind != "StatefulSet" || owner.Name != "spire-server" {
-		return nil
-	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "cluster"}}}
-}
-
-// Availability describes the current sidecar, not end-to-end CA issuance.
-// Rollout and hash checks exclude a ready container from an obsolete template.
-func (r *SpireServerReconciler) reconcileUpstreamAgentAvailability(ctx context.Context, server *v1alpha1.SpireServer, statusMgr *status.Manager, expected map[string]string) error {
-	statusMgr.AddCondition(UpstreamAgentAvailable, "UpstreamAgentNotReady", "Waiting for the current upstream agent pod to become ready", metav1.ConditionFalse)
-	var sts appsv1.StatefulSet
-	if err := r.ctrlClient.Get(ctx, types.NamespacedName{Name: "spire-server", Namespace: utils.GetOperatorNamespace()}, &sts); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	if !metav1.IsControlledBy(&sts, server) || sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
-		return nil
-	}
-	for key, value := range expected {
-		if sts.Spec.Template.Annotations[key] != value {
-			return nil
-		}
-	}
-	var pod corev1.Pod
-	if err := r.ctrlClient.Get(ctx, types.NamespacedName{Name: "spire-server-0", Namespace: utils.GetOperatorNamespace()}, &pod); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	if pod.Name != "spire-server-0" || pod.Namespace != utils.GetOperatorNamespace() || !metav1.IsControlledBy(&pod, &sts) || !pod.DeletionTimestamp.IsZero() || pod.Labels[appsv1.ControllerRevisionHashLabelKey] != sts.Status.UpdateRevision {
-		return nil
-	}
-	for key, value := range expected {
-		if pod.Annotations[key] != value {
-			return nil
-		}
-	}
-	sidecarPresent := false
-	for _, container := range pod.Spec.Containers {
-		if container.Name == upstreamAgentName {
-			sidecarPresent = true
-			break
-		}
-	}
-	if !sidecarPresent {
-		return nil
-	}
-	for _, container := range pod.Status.ContainerStatuses {
-		if container.Name == upstreamAgentName && container.Ready && container.State.Running != nil {
-			statusMgr.AddCondition(UpstreamAgentAvailable, "Ready", "Upstream agent sidecar is ready with the configured trust bundle", metav1.ConditionTrue)
-			break
-		}
-	}
-	return nil
 }

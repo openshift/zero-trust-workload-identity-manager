@@ -16,6 +16,12 @@ import (
 	customClient "github.com/openshift/zero-trust-workload-identity-manager/pkg/client"
 )
 
+const (
+	reasonStatefulSetNotReady = "StatefulSetNotReady"
+	reasonDaemonSetNotReady   = "DaemonSetNotReady"
+	reasonDeploymentNotReady  = "DeploymentNotReady"
+)
+
 // Condition represents a status condition with its details
 type Condition struct {
 	Type    string
@@ -94,10 +100,9 @@ func (m *Manager) SetReadyCondition() {
 
 	// Reasons that indicate normal progress (not actual failures)
 	progressingReasons := map[string]bool{
-		"StatefulSetNotReady":   true,
-		"DaemonSetNotReady":     true,
-		"DeploymentNotReady":    true,
-		"UpstreamAgentNotReady": true, // nested SPIRE sidecar starting / rolling out
+		reasonStatefulSetNotReady: true,
+		reasonDaemonSetNotReady:   true,
+		reasonDeploymentNotReady:  true,
 	}
 
 	conditionTypes := make([]string, 0, len(m.conditions))
@@ -223,7 +228,7 @@ func (m *Manager) CheckStatefulSetHealth(ctx context.Context, name, namespace, c
 	// Check if StatefulSet is healthy
 	if !IsStatefulSetHealthy(&sts) {
 		message := GetStatefulSetStatusMessage(&sts)
-		m.AddCondition(conditionType, "StatefulSetNotReady", message, metav1.ConditionFalse)
+		m.AddCondition(conditionType, reasonStatefulSetNotReady, message, metav1.ConditionFalse)
 		return
 	}
 
@@ -247,7 +252,7 @@ func (m *Manager) CheckDaemonSetHealth(ctx context.Context, name, namespace, con
 	// Check if DaemonSet is healthy
 	if !IsDaemonSetHealthy(&ds) {
 		message := GetDaemonSetStatusMessage(&ds)
-		m.AddCondition(conditionType, "DaemonSetNotReady", message, metav1.ConditionFalse)
+		m.AddCondition(conditionType, reasonDaemonSetNotReady, message, metav1.ConditionFalse)
 		return
 	}
 
@@ -271,7 +276,7 @@ func (m *Manager) CheckDeploymentHealth(ctx context.Context, name, namespace, co
 	// Check if Deployment is healthy
 	if !IsDeploymentHealthy(&deploy) {
 		message := GetDeploymentStatusMessage(&deploy)
-		m.AddCondition(conditionType, "DeploymentNotReady", message, metav1.ConditionFalse)
+		m.AddCondition(conditionType, reasonDeploymentNotReady, message, metav1.ConditionFalse)
 		return
 	}
 

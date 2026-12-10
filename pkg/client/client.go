@@ -64,7 +64,6 @@ var (
 	}
 
 	informerResources = []client.Object{
-		&corev1.Pod{},
 		&corev1.Secret{},
 		&configv1.APIServer{},
 		&corev1.ServiceAccount{},
@@ -248,10 +247,6 @@ func NewCacheBuilder() (cache.NewCacheFunc, error) {
 		// Configure cache with custom label selectors
 		customCacheObjects := configuredCacheObjects(managedResourceLabelReqSelector, namespace)
 
-		for object, options := range upstreamCacheObjects(utils.GetOperatorNamespace()) {
-			customCacheObjects[object] = options
-		}
-
 		// Merge custom cache objects with any existing ones from opts
 		if opts.ByObject == nil {
 			opts.ByObject = customCacheObjects
@@ -301,17 +296,4 @@ func configuredCacheObjects(selector labels.Selector, namespace string) map[clie
 func BuildCustomClient(mgr ctrl.Manager) (client.Client, error) {
 	// Use the manager's client directly, which is backed by the unified cache
 	return mgr.GetClient(), nil
-}
-
-// Bootstrap Secrets are administrator-owned, so they cannot use the managed
-// resource label filter. Limit this informer to the operand namespace.
-func upstreamCacheObjects(namespace string) map[client.Object]cache.ByObject {
-	return map[client.Object]cache.ByObject{
-		&corev1.Secret{}: {Namespaces: map[string]cache.Config{namespace: {}}},
-		&corev1.Pod{}: {Namespaces: map[string]cache.Config{namespace: {}}, Label: labels.SelectorFromSet(labels.Set{
-			utils.AppManagedByLabelKey:    utils.AppManagedByLabelValue,
-			"app.kubernetes.io/name":      "spire-server",
-			"app.kubernetes.io/component": utils.ComponentControlPlane,
-		})},
-	}
 }
