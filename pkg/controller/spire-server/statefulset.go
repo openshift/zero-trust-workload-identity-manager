@@ -28,7 +28,7 @@ const (
 	spireServerStatefulSetSpireControllerManagerConfigHashAnnotationKey = "ztwim.openshift.io/spire-controller-manager-config-hash"
 	spireServerHealthPort                                               = "server-healthz"
 	spireCtrlMgrHealthPort                                              = "ctrlmgr-healthz"
-	upstreamAgentConfigHashAnnotation = "ztwim.openshift.io/upstream-agent-config-hash"
+	upstreamAgentConfigHashAnnotation                                   = "ztwim.openshift.io/upstream-agent-config-hash"
 )
 
 // reconcileStatefulSet reconciles the Spire Server StatefulSet
@@ -68,6 +68,13 @@ func (r *SpireServerReconciler) reconcileStatefulSet(ctx context.Context, server
 					return fmt.Errorf("failed to update StatefulSet: %w", err)
 				}
 				r.log.Info("Updated spire server StatefulSet")
+				// Update returns the applied generation; a cached health read may still
+				// describe the previous template while the new spec is rolling out.
+				if sts.Generation != existingSTS.Generation {
+					statusMgr.AddCondition(StatefulSetAvailable, "StatefulSetNotReady",
+						status.GetStatefulSetStatusMessage(sts), metav1.ConditionFalse)
+					return nil
+				}
 			}
 		}
 	} else {

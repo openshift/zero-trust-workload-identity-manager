@@ -185,6 +185,17 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
+	// Route and NetworkPolicy repair do not depend on nested credentials.
+	if err := r.reconcileManagedGRPCRoute(ctx, &server, statusMgr, &ztwim, createOnlyMode); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.reconcileNetworkPolicies(ctx, &server, createOnlyMode); err != nil {
+		statusMgr.AddCondition(v1alpha1.Ready, v1alpha1.ReasonFailed,
+			fmt.Sprintf("NetworkPolicy reconcile failed: %v", err),
+			metav1.ConditionFalse)
+		return ctrl.Result{}, err
+	}
+
 	valid, err := r.validateNestedSpireSecrets(ctx, &server, statusMgr)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -213,17 +224,6 @@ func (r *SpireServerReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	// Reconcile Spire Bundle ConfigMap
 	if err := r.reconcileSpireBundleConfigMap(ctx, &server, statusMgr, &ztwim); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if err := r.reconcileManagedGRPCRoute(ctx, &server, statusMgr, &ztwim, createOnlyMode); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if err := r.reconcileNetworkPolicies(ctx, &server, createOnlyMode); err != nil {
-		statusMgr.AddCondition(v1alpha1.Ready, v1alpha1.ReasonFailed,
-			fmt.Sprintf("NetworkPolicy reconcile failed: %v", err),
-			metav1.ConditionFalse)
 		return ctrl.Result{}, err
 	}
 
@@ -343,12 +343,10 @@ func (r *SpireServerReconciler) validateConfiguration(ctx context.Context, serve
 		return err
 	}
 
-	// Only set to true if the condition previously existed as false
-	existingCondition := apimeta.FindStatusCondition(server.Status.ConditionalStatus.Conditions, ConfigurationValid)
-	if existingCondition != nil && existingCondition.Status == metav1.ConditionFalse {
-		statusMgr.AddCondition(ConfigurationValid, v1alpha1.ReasonReady,
-			"Configuration validation passed",
-			metav1.ConditionTrue)
+	// Nested configurations also require Secret validation before reporting success.
+	if !hasSpireUpstream(server) && len(sortedDownstreamClusters(&server.Spec)) == 0 {
+		statusMgr.AddCondition(ConfigurationValid, utils.ConditionReasonConfigurationValid,
+			"All configuration fields are valid", metav1.ConditionTrue)
 	}
 	return nil
 }
@@ -361,22 +359,33 @@ func (r *SpireServerReconciler) validateNestedSpireSecrets(ctx context.Context, 
 	if err != nil || !valid {
 		return false, err
 	}
-	return r.validateUpstreamTrustBundleSecret(ctx, server, statusMgr)
+	valid, err = r.validateUpstreamTrustBundleSecret(ctx, server, statusMgr)
+	if err != nil || !valid {
+		return false, err
+	}
+	// Configuration is valid only after both CR fields and required Secrets pass.
+	statusMgr.AddCondition(ConfigurationValid, utils.ConditionReasonConfigurationValid,
+		"All configuration fields are valid", metav1.ConditionTrue)
+	return true, nil
 }
 
 // validateCommonConfig validates common configuration fields (affinity, tolerations, nodeSelector, resources, labels)
 func (r *SpireServerReconciler) validateCommonConfig(server *v1alpha1.SpireServer, statusMgr *status.Manager) error {
-	return utils.ValidateAndUpdateStatus(
-		r.log,
-		statusMgr,
-		utils.ResourceKindSpireServer,
-		server.Name,
+	results := utils.ValidateCommonConfigWithDetails(
 		server.Spec.Affinity,
 		server.Spec.Tolerations,
 		server.Spec.NodeSelector,
 		server.Spec.Resources,
 		server.Spec.Labels,
 	)
+	if len(results) == 0 {
+		return nil
+	}
+	for _, result := range results {
+		r.log.Error(result.Error, fmt.Sprintf("%s validation failed", result.FieldName), "name", server.Name)
+		statusMgr.AddCondition(result.ConditionType, result.ConditionValue, result.ErrorMessage, metav1.ConditionFalse)
+	}
+	return fmt.Errorf("%s/%s validation failed: %w", utils.ResourceKindSpireServer, server.Name, results[0].Error)
 }
 
 // validateProxyConfiguration validates proxy configuration using shared validation logic
@@ -449,26 +458,24 @@ func (r *SpireServerReconciler) validateUpstreamTrustBundleSecret(ctx context.Co
 	key := types.NamespacedName{Name: server.Spec.UpstreamAuthority.Spire.TrustBundleSecret, Namespace: utils.GetOperatorNamespace()}
 	var secret corev1.Secret
 	if err := r.ctrlClient.Get(ctx, key, &secret); err != nil {
-		reason := "TrustBundleReadFailed"
 		if kerrors.IsNotFound(err) {
-			reason = reasonTrustBundleMissing
-		}
-		err = fmt.Errorf("read upstream trust bundle Secret %s: %w", key, err)
-		statusMgr.AddCondition(ConfigurationValid, reason, err.Error(), metav1.ConditionFalse)
-		if kerrors.IsNotFound(err) {
+			statusMgr.AddCondition(ConfigurationValid, reasonTrustBundleMissing,
+				fmt.Sprintf("upstream trust bundle Secret %s not found", key), metav1.ConditionFalse)
 			return false, nil
 		}
+		err = fmt.Errorf("read upstream trust bundle Secret %s: %w", key, err)
+		statusMgr.AddCondition(ConfigurationValid, "TrustBundleReadFailed", err.Error(), metav1.ConditionFalse)
 		return false, err
 	}
 	bundle := secret.Data[upstreamAgentBundleKey]
 	if len(bundle) == 0 {
-		err := fmt.Errorf("secret %s must contain non-empty %s", key, upstreamAgentBundleKey)
-		statusMgr.AddCondition(ConfigurationValid, reasonTrustBundleMissing, err.Error(), metav1.ConditionFalse)
+		statusMgr.AddCondition(ConfigurationValid, reasonTrustBundleMissing,
+			fmt.Sprintf("upstream trust bundle Secret %s must contain non-empty %s", key, upstreamAgentBundleKey), metav1.ConditionFalse)
 		return false, nil
 	}
 	if err := validateUpstreamTrustBundle(bundle); err != nil {
-		err = fmt.Errorf("secret %s has an invalid %s: %w", key, upstreamAgentBundleKey, err)
-		statusMgr.AddCondition(ConfigurationValid, reasonTrustBundleInvalid, err.Error(), metav1.ConditionFalse)
+		statusMgr.AddCondition(ConfigurationValid, reasonTrustBundleInvalid,
+			fmt.Sprintf("upstream trust bundle Secret %s has an invalid %s: %v", key, upstreamAgentBundleKey, err), metav1.ConditionFalse)
 		return false, nil
 	}
 	return true, nil

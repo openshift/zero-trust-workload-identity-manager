@@ -15,6 +15,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -1253,5 +1254,117 @@ func TestUpstreamSidecarSecurityAndVolumes(t *testing.T) {
 	}
 	if sts.Spec.Template.Annotations[upstreamAgentConfigHashAnnotation] != "upstream" {
 		t.Fatal("missing rollout hash")
+	}
+}
+
+func TestReconcileStatefulSetReadinessAfterUpdate(t *testing.T) {
+	const customLabelValue = "expected"
+	for _, tc := range []struct {
+		name           string
+		upstreamBefore bool
+		upstreamAfter  bool
+		createOnly     bool
+		metadataOnly   bool
+		unchanged      bool
+	}{
+		{name: "enable upstream", upstreamAfter: true},
+		{name: "update upstream", upstreamBefore: true, upstreamAfter: true},
+		{name: "disable upstream", upstreamBefore: true},
+		{name: "non-nested rollout"},
+		{name: "create-only preserves health", upstreamAfter: true, createOnly: true},
+		{name: "metadata repair preserves health", metadataOnly: true},
+		{name: "unchanged preserves health", unchanged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			server := upstreamTestServer()
+			if tc.metadataOnly {
+				server.Spec.Labels = map[string]string{"repair-label": customLabelValue}
+			}
+			upstream := server.Spec.UpstreamAuthority.DeepCopy()
+			if !tc.upstreamBefore {
+				server.Spec.UpstreamAuthority = nil
+			}
+			cached := GenerateSpireServerStatefulSet(&server.Spec, "server-hash", "controller-hash", "")
+			cached.Generation = 1
+			cached.ResourceVersion = "1"
+			cached.Status = appsv1.StatefulSetStatus{ObservedGeneration: 1, ReadyReplicas: 1, UpdatedReplicas: 1, Replicas: 1}
+			if tc.metadataOnly {
+				cached.Labels = utils.SpireServerLabels(server.Spec.Labels)
+				cached.Labels["repair-label"] = "old"
+			}
+			server.Spec.UpstreamAuthority = nil
+			if tc.upstreamAfter {
+				server.Spec.UpstreamAuthority = upstream
+			}
+			hash := "updated-server-hash"
+			if tc.metadataOnly || tc.unchanged {
+				hash = "server-hash"
+			}
+			fakeClient := &fakes.FakeCustomCtrlClient{}
+			r := newStatefulSetTestReconciler(fakeClient)
+			fakeClient.GetStub = func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+				*obj.(*appsv1.StatefulSet) = *cached.DeepCopy()
+				return nil
+			}
+			var applied *appsv1.StatefulSet
+			fakeClient.UpdateStub = func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
+				sts := obj.(*appsv1.StatefulSet)
+				// Mimic the API response while the read cache still contains the old object.
+				sts.Generation = cached.Generation
+				if !reflect.DeepEqual(sts.Spec, cached.Spec) {
+					sts.Generation++
+				}
+				sts.Status = cached.Status
+				sts.ResourceVersion = "2"
+				applied = sts.DeepCopy()
+				return nil
+			}
+			check := func(ready bool) {
+				t.Helper()
+				mgr := status.NewManager(fakeClient)
+				if err := r.reconcileStatefulSet(ctx, server, mgr, tc.createOnly, hash, "controller-hash", ""); err != nil {
+					t.Fatal(err)
+				}
+				if err := mgr.ApplyStatus(ctx, server, nil, func() *v1alpha1.ConditionalStatus { return &server.Status.ConditionalStatus }); err != nil {
+					t.Fatal(err)
+				}
+				for _, typ := range []string{StatefulSetAvailable, v1alpha1.Ready} {
+					cond := apimeta.FindStatusCondition(server.Status.Conditions, typ)
+					wantStatus := metav1.ConditionFalse
+					if ready {
+						wantStatus = metav1.ConditionTrue
+					}
+					if cond == nil || cond.Status != wantStatus {
+						t.Fatalf("%s = %+v, want %s", typ, cond, wantStatus)
+					}
+				}
+				if !ready && apimeta.FindStatusCondition(server.Status.Conditions, v1alpha1.Ready).Reason != v1alpha1.ReasonInProgress {
+					t.Fatal("a pending StatefulSet rollout must report progression")
+				}
+			}
+			rollout := !tc.createOnly && !tc.metadataOnly && !tc.unchanged
+			check(!rollout)
+			if tc.createOnly || tc.unchanged {
+				if fakeClient.UpdateCallCount() != 0 {
+					t.Fatal("unexpected StatefulSet update")
+				}
+				return
+			}
+			if applied == nil || fakeClient.UpdateCallCount() != 1 {
+				t.Fatal("expected exactly one StatefulSet update")
+			}
+			if rollout && fakeClient.GetCallCount() != 1 {
+				t.Fatal("read the old cache again after applying a new StatefulSet generation")
+			}
+			// The cache catches up before the StatefulSet controller finishes the rollout.
+			cached = applied.DeepCopy()
+			check(!rollout)
+			cached.Status.ObservedGeneration = cached.Generation
+			check(true)
+			if fakeClient.UpdateCallCount() != 1 {
+				t.Fatal("status observation caused another StatefulSet update")
+			}
+		})
 	}
 }
