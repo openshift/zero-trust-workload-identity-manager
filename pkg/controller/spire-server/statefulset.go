@@ -16,6 +16,7 @@ import (
 
 	"k8s.io/utils/ptr"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/openshift/zero-trust-workload-identity-manager/api/v1alpha1"
@@ -92,7 +93,12 @@ func (r *SpireServerReconciler) reconcileStatefulSet(ctx context.Context, server
 	// pod blocks the OrderedReady gate). Delete the pod so the controller can
 	// recreate it from the current template.
 	// See: https://github.com/kubernetes/kubernetes/issues/67250
-	if !createOnlyMode && existingSTS.Status.UpdateRevision != "" {
+	// Do not delete existing pods in create-only mode.
+	if !createOnlyMode &&
+		// Wait until the StatefulSet controller has selected a desired revision.
+		existingSTS.Status.UpdateRevision != "" &&
+		// Wait until that controller has processed the current StatefulSet generation.
+		existingSTS.Status.ObservedGeneration >= existingSTS.Generation {
 		var pod corev1.Pod
 		podErr := r.ctrlClient.Get(ctx, types.NamespacedName{
 			Name: sts.Name + "-0", Namespace: sts.Namespace,
@@ -104,7 +110,10 @@ func (r *SpireServerReconciler) reconcileStatefulSet(ctx context.Context, server
 		}
 		if podErr == nil {
 			podRevision := pod.Labels[appsv1.ControllerRevisionHashLabelKey]
-			if podRevision != "" &&
+			// Only delete a pod controlled by this StatefulSet.
+			if metav1.IsControlledBy(&pod, &existingSTS) &&
+				// A pod without a revision label cannot be identified as stale.
+				podRevision != "" &&
 				// Pod was created from a revision that is not the desired state.
 				podRevision != existingSTS.Status.UpdateRevision &&
 				// Pod is not ready, so the OrderedReady gate blocks replacement.
@@ -115,7 +124,12 @@ func (r *SpireServerReconciler) reconcileStatefulSet(ctx context.Context, server
 					"pod", pod.Name,
 					"podRevision", podRevision,
 					"updateRevision", existingSTS.Status.UpdateRevision)
-				if err := r.ctrlClient.Delete(ctx, &pod); err != nil {
+				// Do not delete a replacement pod or one that became ready after this read.
+				options := client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion}
+				if err := r.ctrlClient.Delete(ctx, &pod, options); err != nil && !kerrors.IsNotFound(err) {
+					statusMgr.AddCondition(StatefulSetAvailable, "SpireServerPodRecoveryFailed",
+						fmt.Sprintf("Failed to replace the unready SPIRE server pod running an outdated configuration: %v", err),
+						metav1.ConditionFalse)
 					return fmt.Errorf("failed to delete stale-revision pod: %w", err)
 				}
 				statusMgr.AddCondition(StatefulSetAvailable, "StatefulSetNotReady",
