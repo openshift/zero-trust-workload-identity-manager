@@ -85,10 +85,62 @@ func (r *SpireServerReconciler) reconcileStatefulSet(ctx context.Context, server
 		return err
 	}
 
+	// With the default OrderedReady pod management policy, the StatefulSet
+	// controller will not replace a not-ready pod whose revision does not match
+	// updateRevision. This occurs when a failed rollout is corrected (the config
+	// hash reverts to a previous value or changes to a new value while the broken
+	// pod blocks the OrderedReady gate). Delete the pod so the controller can
+	// recreate it from the current template.
+	// See: https://github.com/kubernetes/kubernetes/issues/67250
+	if !createOnlyMode && existingSTS.Status.UpdateRevision != "" {
+		var pod corev1.Pod
+		podErr := r.ctrlClient.Get(ctx, types.NamespacedName{
+			Name: sts.Name + "-0", Namespace: sts.Namespace,
+		}, &pod)
+		if podErr != nil && !kerrors.IsNotFound(podErr) {
+			statusMgr.AddCondition(StatefulSetAvailable, "SpireServerPodGetFailed",
+				podErr.Error(), metav1.ConditionFalse)
+			return fmt.Errorf("failed to get pod for stale-revision check: %w", podErr)
+		}
+		if podErr == nil {
+			podRevision := pod.Labels[appsv1.ControllerRevisionHashLabelKey]
+			if podRevision != "" &&
+				// Pod was created from a revision that is not the desired state.
+				podRevision != existingSTS.Status.UpdateRevision &&
+				// Pod is not ready, so the OrderedReady gate blocks replacement.
+				!isPodReady(&pod) &&
+				// Pod is not already being deleted by another actor.
+				pod.DeletionTimestamp == nil {
+				r.log.Info("Deleting not-ready pod on stale revision",
+					"pod", pod.Name,
+					"podRevision", podRevision,
+					"updateRevision", existingSTS.Status.UpdateRevision)
+				if err := r.ctrlClient.Delete(ctx, &pod); err != nil {
+					return fmt.Errorf("failed to delete stale-revision pod: %w", err)
+				}
+				statusMgr.AddCondition(StatefulSetAvailable, "StatefulSetNotReady",
+					"Replacing pod on stale revision", metav1.ConditionFalse)
+				return nil
+			}
+		}
+	}
+
 	// Check StatefulSet health/readiness
 	statusMgr.CheckStatefulSetHealth(ctx, sts.Name, sts.Namespace, StatefulSetAvailable)
 
 	return nil
+}
+
+func isPodReady(pod *corev1.Pod) bool {
+	if pod.Status.Phase != corev1.PodRunning {
+		return false
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }
 
 const (
