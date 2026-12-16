@@ -322,6 +322,14 @@ spec:
         - apiGroups:
           - ""
           resourceNames:
+          - spire-server-0
+          resources:
+          - pods
+          verbs:
+          - delete
+        - apiGroups:
+          - ""
+          resourceNames:
           - spire-agent
           - spire-server
           - spire-spiffe-csi-driver
