@@ -11,6 +11,7 @@ import (
 	"k8s.io/client-go/util/retry"
 
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
@@ -64,6 +65,7 @@ var (
 	}
 
 	informerResources = []client.Object{
+		&corev1.Pod{},
 		&corev1.Secret{},
 		&configv1.APIServer{},
 		&corev1.ServiceAccount{},
@@ -288,6 +290,10 @@ func configuredCacheObjects(selector labels.Selector, namespace string) map[clie
 		objects[resource] = cache.ByObject{}
 	}
 	objects[&corev1.Secret{}] = cache.ByObject{Label: labels.Everything(), Namespaces: map[string]cache.Config{namespace: {}}}
+	objects[&corev1.Pod{}] = cache.ByObject{
+		Field:      fields.SelectorFromSet(fields.Set{"metadata.name": "spire-server-0"}),
+		Namespaces: map[string]cache.Config{namespace: {}},
+	}
 	return objects
 }
 

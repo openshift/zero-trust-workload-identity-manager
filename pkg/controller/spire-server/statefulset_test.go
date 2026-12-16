@@ -26,6 +26,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+const testStatefulSetKind = "StatefulSet"
+
 func TestGenerateSpireServerStatefulSet(t *testing.T) {
 	// Setup test inputs with required Persistence field (now a value type, not pointer)
 	config := &v1alpha1.SpireServerSpec{
@@ -1364,6 +1366,362 @@ func TestReconcileStatefulSetReadinessAfterUpdate(t *testing.T) {
 			check(true)
 			if fakeClient.UpdateCallCount() != 1 {
 				t.Fatal("status observation caused another StatefulSet update")
+			}
+		})
+	}
+}
+
+func TestReconcileStatefulSetStalePodDeletion(t *testing.T) {
+	ns := utils.GetOperatorNamespace()
+	podResource := schema.GroupResource{Resource: "pods"}
+	const serverHash = "server-hash"
+	const controllerHash = "controller-hash"
+
+	baseServer := func() *v1alpha1.SpireServer {
+		return &v1alpha1.SpireServer{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster", UID: "test-uid"},
+			Spec: v1alpha1.SpireServerSpec{
+				Persistence: v1alpha1.Persistence{Size: "1Gi", AccessMode: "ReadWriteOnce"},
+			},
+		}
+	}
+
+	// Build existing STS from the same generator so needsUpdate returns false.
+	baseSTS := func() *appsv1.StatefulSet {
+		s := GenerateSpireServerStatefulSet(&baseServer().Spec, serverHash, controllerHash, "")
+		s.UID = "sts-uid"
+		s.ResourceVersion = "10"
+		s.Generation = 1
+		s.Status = appsv1.StatefulSetStatus{
+			ObservedGeneration: 1,
+			ReadyReplicas:      1, UpdatedReplicas: 1, Replicas: 1,
+			CurrentRevision: "rev-A", UpdateRevision: "rev-A",
+		}
+		return s
+	}
+
+	basePod := func() *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "spire-server-0", Namespace: ns,
+				UID: "pod-uid", ResourceVersion: "20",
+				Labels: map[string]string{appsv1.ControllerRevisionHashLabelKey: "rev-A"},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: appsv1.SchemeGroupVersion.String(), Kind: testStatefulSetKind,
+					Name: "spire-server", UID: "sts-uid", Controller: ptr.To(true),
+				}},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name         string
+		sts          func() *appsv1.StatefulSet
+		pod          func() *corev1.Pod
+		createOnly   bool
+		expectDelete bool
+		deleteErr    error
+		podGetErr    error
+		expectError  bool
+		wantReason   string
+	}{
+		{
+			name: "healthy current revision is not deleted",
+			sts:  baseSTS,
+			pod:  basePod,
+		},
+		{
+			name: "revert: stale not-ready pod is deleted",
+			sts:  baseSTS,
+			pod: func() *corev1.Pod {
+				p := basePod()
+				p.Labels[appsv1.ControllerRevisionHashLabelKey] = "rev-B"
+				p.Status.Phase = corev1.PodFailed
+				p.Status.Conditions = nil
+				return p
+			},
+			expectDelete: true,
+		},
+		{
+			name: "third value: stale not-ready pod is deleted",
+			sts: func() *appsv1.StatefulSet {
+				s := baseSTS()
+				s.Status.UpdateRevision = "rev-C"
+				return s
+			},
+			pod: func() *corev1.Pod {
+				p := basePod()
+				p.Labels[appsv1.ControllerRevisionHashLabelKey] = "rev-B"
+				p.Status.Conditions = []corev1.PodCondition{
+					{Type: corev1.PodReady, Status: corev1.ConditionFalse},
+				}
+				return p
+			},
+			expectDelete: true,
+		},
+		{
+			name: "normal rollout: ready pod on old revision not deleted",
+			sts: func() *appsv1.StatefulSet {
+				s := baseSTS()
+				s.Status.UpdateRevision = "rev-B"
+				s.Status.UpdatedReplicas = 0
+				return s
+			},
+			pod:          basePod,
+			expectDelete: false,
+		},
+		{
+			name: "correct revision but not ready: not deleted",
+			sts:  baseSTS,
+			pod: func() *corev1.Pod {
+				p := basePod()
+				p.Status.Conditions = []corev1.PodCondition{
+					{Type: corev1.PodReady, Status: corev1.ConditionFalse},
+				}
+				return p
+			},
+			expectDelete: false,
+		},
+		{
+			name: "createOnlyMode skips stale pod check",
+			sts:  baseSTS,
+			pod: func() *corev1.Pod {
+				p := basePod()
+				p.Labels[appsv1.ControllerRevisionHashLabelKey] = "rev-B"
+				p.Status.Phase = corev1.PodFailed
+				p.Status.Conditions = nil
+				return p
+			},
+			createOnly:   true,
+			expectDelete: false,
+		},
+		{
+			name: "pod already terminating: not re-deleted",
+			sts:  baseSTS,
+			pod: func() *corev1.Pod {
+				p := basePod()
+				p.Labels[appsv1.ControllerRevisionHashLabelKey] = "rev-B"
+				p.Status.Phase = corev1.PodFailed
+				p.Status.Conditions = nil
+				now := metav1.Now()
+				p.DeletionTimestamp = &now
+				return p
+			},
+			expectDelete: false,
+		},
+		{
+			name: "delete failure returns error",
+			sts:  baseSTS,
+			pod: func() *corev1.Pod {
+				p := basePod()
+				p.Labels[appsv1.ControllerRevisionHashLabelKey] = "rev-B"
+				p.Status.Phase = corev1.PodFailed
+				p.Status.Conditions = nil
+				return p
+			},
+			deleteErr:    errors.New("API server unreachable"),
+			expectDelete: true,
+			expectError:  true,
+			wantReason:   "SpireServerPodRecoveryFailed",
+		},
+		{
+			name:        "pod get error returns error",
+			sts:         baseSTS,
+			pod:         basePod,
+			podGetErr:   errors.New("connection refused"),
+			expectError: true,
+			wantReason:  "SpireServerPodGetFailed",
+		},
+		{
+			name: "unobserved revision does not delete a new Pending pod",
+			sts: func() *appsv1.StatefulSet {
+				s := baseSTS()
+				s.Generation++
+				return s
+			},
+			pod: func() *corev1.Pod {
+				p := basePod()
+				p.Labels[appsv1.ControllerRevisionHashLabelKey] = "rev-B"
+				p.Status.Phase = corev1.PodPending
+				return p
+			},
+		},
+		{
+			name: "foreign controller pod is not deleted",
+			sts:  baseSTS,
+			pod: func() *corev1.Pod {
+				p := basePod()
+				p.OwnerReferences[0].UID = "other-sts"
+				p.Labels[appsv1.ControllerRevisionHashLabelKey] = "rev-B"
+				p.Status.Phase = corev1.PodPending
+				return p
+			},
+		},
+		{
+			name: "pod without an owner is not deleted",
+			sts:  baseSTS,
+			pod: func() *corev1.Pod {
+				p := basePod()
+				p.OwnerReferences = nil
+				p.Labels[appsv1.ControllerRevisionHashLabelKey] = "rev-B"
+				p.Status.Phase = corev1.PodPending
+				return p
+			},
+		},
+		{
+			name:      "pod missing from cache is not deleted",
+			sts:       baseSTS,
+			pod:       basePod,
+			podGetErr: kerrors.NewNotFound(podResource, "spire-server-0"),
+		},
+		{
+			name: "pod already deleted is not an API error",
+			sts:  baseSTS,
+			pod: func() *corev1.Pod {
+				p := basePod()
+				p.Labels[appsv1.ControllerRevisionHashLabelKey] = "rev-B"
+				p.Status.Phase = corev1.PodPending
+				return p
+			},
+			deleteErr:    kerrors.NewNotFound(podResource, "spire-server-0"),
+			expectDelete: true,
+		},
+		{
+			name: "delete precondition conflict reports failure",
+			sts:  baseSTS,
+			pod: func() *corev1.Pod {
+				p := basePod()
+				p.Labels[appsv1.ControllerRevisionHashLabelKey] = "rev-B"
+				p.Status.Phase = corev1.PodPending
+				return p
+			},
+			deleteErr:    kerrors.NewConflict(podResource, "spire-server-0", errors.New("pod changed")),
+			expectDelete: true,
+			expectError:  true,
+			wantReason:   "SpireServerPodRecoveryFailed",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeClient := &fakes.FakeCustomCtrlClient{}
+			reconciler := newStatefulSetTestReconciler(fakeClient)
+
+			sts := tt.sts()
+			pod := tt.pod()
+
+			fakeClient.GetStub = func(_ context.Context, key client.ObjectKey, obj client.Object) error {
+				switch o := obj.(type) {
+				case *appsv1.StatefulSet:
+					*o = *sts.DeepCopy()
+				case *corev1.Pod:
+					if tt.podGetErr != nil {
+						return tt.podGetErr
+					}
+					*o = *pod.DeepCopy()
+				}
+				return nil
+			}
+			fakeClient.DeleteReturns(tt.deleteErr)
+
+			server := baseServer()
+			statusMgr := status.NewManager(fakeClient)
+			err := reconciler.reconcileStatefulSet(
+				context.Background(), server, statusMgr,
+				tt.createOnly, serverHash, controllerHash, "")
+
+			if tt.expectError && err == nil {
+				t.Fatal("expected error but got none")
+			}
+			if !tt.expectError && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tt.expectDelete || tt.expectError {
+				if err := statusMgr.ApplyStatus(context.Background(), server, nil, func() *v1alpha1.ConditionalStatus {
+					return &server.Status.ConditionalStatus
+				}); err != nil {
+					t.Fatal(err)
+				}
+				for _, conditionType := range []string{StatefulSetAvailable, v1alpha1.Ready} {
+					condition := apimeta.FindStatusCondition(server.Status.Conditions, conditionType)
+					if condition == nil || condition.Status != metav1.ConditionFalse {
+						t.Fatalf("%s = %+v, want False", conditionType, condition)
+					}
+				}
+				wantReason := "StatefulSetNotReady"
+				if tt.wantReason != "" {
+					wantReason = tt.wantReason
+				}
+				if condition := apimeta.FindStatusCondition(server.Status.Conditions, StatefulSetAvailable); condition.Reason != wantReason {
+					t.Fatalf("StatefulSetAvailable reason = %s, want %s", condition.Reason, wantReason)
+				}
+			}
+			if tt.expectDelete && fakeClient.DeleteCallCount() != 1 {
+				t.Fatalf("expected Delete called once, got %d", fakeClient.DeleteCallCount())
+			}
+			if !tt.expectDelete && fakeClient.DeleteCallCount() != 0 {
+				t.Fatalf("expected Delete not called, got %d", fakeClient.DeleteCallCount())
+			}
+			if tt.expectDelete && fakeClient.DeleteCallCount() == 1 {
+				_, deleted, opts := fakeClient.DeleteArgsForCall(0)
+				if p, ok := deleted.(*corev1.Pod); !ok || p.Name != "spire-server-0" {
+					t.Fatalf("deleted wrong object: %T %s", deleted, deleted.GetName())
+				}
+				preconditions := (&client.DeleteOptions{}).ApplyOptions(opts).Preconditions
+				if preconditions == nil || preconditions.UID == nil || *preconditions.UID != pod.UID ||
+					preconditions.ResourceVersion == nil || *preconditions.ResourceVersion != pod.ResourceVersion {
+					t.Fatalf("delete does not protect the inspected pod: %+v", preconditions)
+				}
+			}
+		})
+	}
+}
+
+func TestIsPodReady(t *testing.T) {
+	tests := []struct {
+		name  string
+		pod   corev1.Pod
+		ready bool
+	}{
+		{
+			name: "running and ready",
+			pod: corev1.Pod{Status: corev1.PodStatus{
+				Phase:      corev1.PodRunning,
+				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			}},
+			ready: true,
+		},
+		{
+			name: "running but not ready",
+			pod: corev1.Pod{Status: corev1.PodStatus{
+				Phase:      corev1.PodRunning,
+				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}},
+			}},
+		},
+		{
+			name: "pending phase",
+			pod:  corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodPending}},
+		},
+		{
+			name: "failed phase",
+			pod:  corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed}},
+		},
+		{
+			name: "running with no conditions",
+			pod:  corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodRunning}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isPodReady(&tt.pod); got != tt.ready {
+				t.Errorf("isPodReady() = %v, want %v", got, tt.ready)
 			}
 		})
 	}
