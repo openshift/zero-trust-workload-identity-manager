@@ -49,8 +49,10 @@ in the release process.
 3. **Images must map to the proposed tags.** For **each bumped operand (including NDR)**, use a stage /
    Konflux digest or another pullspec **verified to map to the proposed tag**. Do **not** default to the
    already-shipped `art.yaml` `replace` value when the proposal upgrades the operand — that wires the old
-   image and e2e silently tests the baseline. If a proposed-tag image is unavailable, **say so in the PR
-   body** and do not claim e2e covered that bump.
+   image and e2e silently tests the baseline. If a proposed-tag image is unavailable, **`[STOP]` and ask**
+   for a verified pullspec; proceed with a partial test **only if the user explicitly approves**, and then
+   note in the PR body which operand was tested against a non-proposed image and that e2e did not cover
+   that bump. Do not open the PR with a mismatched image on the strength of a PR-body note alone.
 4. **CSI init-container image source:** take `RELATED_IMAGE_SPIFFE_CSI_INIT_CONTAINER` (UBI) from
    `bundle/art.yaml` **only on a line where that file exists** (e.g. `release-1.1`). When `art.yaml` is
    absent on the target `release-X.Y` (it is 404 on `release-1.2` / `main`), fall back to the init-image

@@ -51,11 +51,15 @@ These apply on top of §2.1 and the Phase 4 ceilings (see
    versions pinned in `openshift-apiserver` and `controller-runtime-common` are the **platform's own
    build**; use them to read the minor line, not as an exact-version ceiling for operands.
 3. **Go.** The **authoritative Go cap for operands is the ztwim-release golang builder** (Phase 4.1) —
-   that image is what compiles the operand builds. Read each operand's `go.mod` `go` line; its Go
-   **minor** must not exceed the builder's. An operand requiring Go 1.27 is a reject when the builder is
-   on 1.26.x, unless the builder moves first. Older Go lines the builder can still compile are fine. (The
-   `openshift-apiserver` `go` directive read in Phase 4.0 is the platform's Go for context; the builder
-   governs operand builds. Keep the `SKILL.md` overview aligned with this — do not say `OCP_MAX` caps Go.)
+   that image is what compiles the operand builds. Read each operand's `go.mod` `go` directive and
+   compare the **full** version (e.g. `1.21.1`), not only the minor, against the builder's full Go
+   version: the builder must be **at least** the operand's `go` directive. A hermetic builder does not
+   auto-download a newer toolchain, so an operand requiring `1.21.1` is a **reject** on a `1.21.0`
+   builder, and an operand requiring Go `1.27` is a reject when the builder is on `1.26.x` — unless the
+   builder moves first. Older `go` lines the builder already satisfies are fine; confirm which toolchain
+   the build will actually use. (The `openshift-apiserver` `go` directive read in Phase 4.0 is the
+   platform's Go for context; the builder governs operand builds. Keep the `SKILL.md` overview aligned
+   with this — do not say `OCP_MAX` caps Go.)
 4. **controller-runtime** (SPIRE and SCM) must be at or below the `OCP_MAX` minor line. **SCM** talks to
    the API server — treat this cap as the highest risk.
 5. **SPIRE** server, agent, and OIDC stay the **same** version. At most **one minor** jump versus

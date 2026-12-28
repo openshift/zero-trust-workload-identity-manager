@@ -146,6 +146,7 @@ Do not add other choices, and do not guess. If the user did not give caps, state
   against `OCP_MAX` = 5.0 while 4.23 was also in range). Flag changelog API / CSI-spec / webhook-TLS items
   as **Testing required** on the oldest OCP.
 - **A hard incompatibility does reject.** If a candidate requires an API, field, or behavior that is
-  **missing on a supported OCP** (`OCP_MIN` or any OCP in the range), **reject the candidate or mark that
-  OCP as unsupported** — do not leave it as merely "Testing required." Record the decision in the doc's
-  "Supported OCP range" section.
+  **missing on a supported OCP** (`OCP_MIN` or any OCP in Input D's range), **reject the candidate**, or
+  **`[STOP]` and ask the user to approve dropping that OCP** from the supported range (Input D) — do not
+  leave it as merely "Testing required," and do not mark an in-range OCP unsupported and continue on your
+  own. Record the decision (and any approved range change) in the doc's "Supported OCP range" section.
