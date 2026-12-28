@@ -14,10 +14,22 @@ Operand semver is `MAJOR.MINOR.PATCH` (NDR uses a `v` prefix, e.g. `v2.15.0`).
 
 | Stream | ZTWIM example | Allowed operand change | Forbidden |
 |--------|---------------|------------------------|-----------|
-| **Y-stream** | `1.1.0` → `1.2.0` | **At most one MINOR step** per operand (e.g. `1.14.x` → `1.15.x`). PATCH may increase on that minor. | An operand **MAJOR** bump. More than one **MINOR** step in a single ZTWIM Y-stream (e.g. `1.13` → `1.15`) — **not allowed** unless the user explicitly waives it. |
+| **Y-stream** | `1.1.0` → `1.2.0` | **Target the newest available upstream MINOR line minus one (N−1)** per operand, for stability; then take the newest PATCH on that minor line that fits the Phase 4 ceilings. The target **may sit several minor lines above the baseline**. | An operand **MAJOR** bump (needs explicit user approval). |
 | **Z-stream** | `1.2.0` → `1.2.1` | **PATCH only** on each operand. | Any operand **MINOR** or **MAJOR** bump. |
 
-**Go directive on a Z-stream.** An operand patch release often raises the `go` directive in its upstream
+**Y-stream target selection (N−1).** Prefer the **N−1 upstream minor line**: take the newest upstream minor
+line available for the operand and step **one minor below it** (N−1).
+
+- **"Latest/newest" means the newest upstream MINOR line, not the newest patch** — `1.17.0` and `1.17.3`
+  are the same step (both are minor line `1.17`).
+- **N−1 is a preference, not a hard cap.** The Phase 4 ceilings (Kubernetes minor, controller-runtime
+  minor, Go builder — see §2.3) still win: **if the N−1 target exceeds any ceiling, drop to the newest
+  version that fits the ceilings**.
+- Within the chosen minor line, take the **newest patch that fits**.
+- The old baseline-anchored minor-step cap **no longer applies** — under N−1 the target can sit several
+  minor lines above the baseline.
+
+**Go directive on a Z-stream.** *(Z-streams only — on a Y-stream the builder cap in §2.3 rule 3 is the sole Go gate, and the builder choice is already gated by the Phase 4.1 [STOP].)* An operand patch release often raises the `go` directive in its upstream
 `go.mod` (upstream rebuilds on the current toolchain, e.g. SPIRE `v1.14.7` `go 1.26.3` → `v1.14.9`
 `go 1.26.10`). A **patch-level** `go` increase is normal drift, **not** a reject — ZTWIM 1.1.3 and 1.0.2
 both shipped one; record it in the analysis. If the operand's `go` **minor** line moves (e.g. `1.25.x` →
@@ -67,8 +79,10 @@ These apply on top of §2.1 and the Phase 4 ceilings (see
    platform's Go for context; the builder governs operand builds.)
 4. **controller-runtime** (SPIRE and SCM) must be at or below the `OCP_MAX` minor line. **SCM** talks to
    the API server — treat this cap as the highest risk.
-5. **SPIRE** server, agent, and OIDC stay the **same** version. At most **one minor** jump versus
-   baseline (§2.1). After the other checks pass, prefer the newest **patch** on that minor.
+5. **SPIRE** server, agent, and OIDC stay the **same** version. Pick that version by the Y-/Z-stream
+   target rule (§2.1) — for a Y-stream, the **N−1** upstream minor line that fits the Phase 4 ceilings
+   (dropping lower if N−1 exceeds a ceiling). After the other checks pass, prefer the newest **patch** on
+   the chosen minor.
 6. **Operator-rendered config (no Helm).** The operator emits agent, server, OIDC, and SCM config and
    container args. For every version hop, read the changelog and confirm that the keys/flags the operator
    still emits are **valid** in the candidate operand. A removed or renamed option is a **required

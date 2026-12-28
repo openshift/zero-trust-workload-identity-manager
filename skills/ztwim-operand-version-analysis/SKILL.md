@@ -6,7 +6,7 @@ description: >-
   against the OpenShift platform boundaries, writes a full release-analysis document, and
   optionally opens a test-only RELATED_IMAGE PR on `main` for e2e. Use when the user names a
   ZTWIM X.Y.Z target with OCP targets, asks which operand versions are safe to ship for ZTWIM,
-  requests an operand version proposal, or references a `Ztwim X.Y.Z release.md` / operand analysis.
+  requests an operand version proposal, or references a `ztwim_X.Y.Z_operand_version_analysis.md` / operand analysis.
 disable-model-invocation: true
 ---
 
@@ -72,11 +72,15 @@ Always write placeholders in exactly this casing. Never mix `x.y.z` and `X.Y`.
 - The worker runs **autonomously and cannot ask the user anything mid-run.** At every `[STOP]`, print
   the needed questions under a literal `QUESTIONS FOR THE USER:` heading and **end the run**. The caller
   relays them; a later invocation supplies the answers and resumes. Never assume, infer, or invent an
-  answer to a `[STOP]` item.
+  answer to a `[STOP]` item. An **unresolved mid-run `[STOP]`** (e.g. the Phase 4.1 builder question)
+  **ends the run with the questions as the sole deliverable** — do **not** proceed to Phases 5–9, and do
+  **not** write the analysis document or the JSON summary.
 - `[AUTO]` phases run straight through.
-- **Write policy:** Phase 9 **writes the analysis document** (the deliverable — it is produced even when
-  the test PR is off). Phase 10 `[PR]` is the only step that **changes the operator repo / opens a PR**,
-  and it is **optional** (input G). Every other phase is read-only.
+- **Write policy:** Phase 9 **writes the analysis document** (the deliverable) — but **only when the run
+  reaches Phase 9 with no open `[STOP]`**; it is produced even when the test PR is off. A run that ends at
+  an unresolved mid-run `[STOP]` writes **nothing** (no analysis document, no JSON summary); its only
+  output is the `QUESTIONS FOR THE USER:` block. Phase 10 `[PR]` is the only step that **changes the
+  operator repo / opens a PR**, and it is **optional** (input G). Every other phase is read-only.
 
 ### Prerequisites / environment
 Read access to the six repos above plus the upstream operand repos. Network access to `github.com` and
@@ -84,11 +88,18 @@ Read access to the six repos above plus the upstream operand repos. Network acce
 (and only when the test PR is enabled).
 
 ### Definition of done
-1. The Phase 1.4 confirmation table — including the pinned baseline identity — is approved by the user.
-2. The analysis document is written to the output path, with the embedded JSON summary (Phase 9).
-3. **If the test PR is enabled** (input G = `yes`): a test-only `RELATED_IMAGE` PR is open against `main`,
-   its URL is returned, e2e is triggered, and it is left **open and unmerged** (Phase 10).
-   **If disabled**, the analysis document is the final deliverable.
+
+Which deliverable is required depends on whether the run reaches Phase 9 with no open `[STOP]`:
+
+- **If a mid-run `[STOP]` is open** (e.g. the Phase 4.1 builder question is unresolved): the run **ends
+  after printing the `QUESTIONS FOR THE USER:` block**, and that block is the **sole deliverable**. The run
+  does **not** proceed to Phases 5–9 and does **not** write the analysis document or the JSON summary.
+- **If the run reaches Phase 9 with no open `[STOP]`:**
+  1. The Phase 1.4 confirmation table — including the pinned baseline identity — is approved by the user.
+  2. The analysis document is written to the output path, with the embedded JSON summary (Phase 9).
+  3. **If the test PR is enabled** (input G = `yes`): a test-only `RELATED_IMAGE` PR is open against `main`,
+     its URL is returned, e2e is triggered, and it is left **open and unmerged** (Phase 10).
+     **If disabled**, the analysis document is the final deliverable.
 
 ## Operands (always analyze all of these)
 
@@ -142,7 +153,7 @@ Collect every item below. Because the worker cannot prompt interactively, print 
 | # | Item | Notes |
 |---|------|-------|
 | E | **Baseline operand versions** | **Resolved automatically** in Phase 3 from the baseline's fixed shipped identity (release tag / commit / shipped digests — see "Which branch do I read?"), unless the user overrides with explicit pins. |
-| F | **Output path** | Default: `Ztwim X.Y.Z release.md` at the repo root (per-target, so a Z-stream run never overwrites a Y-stream doc). The user may override. **Never overwrite an existing file without asking** — if the path exists, `[STOP]` and ask. |
+| F | **Output path** | Default: `ztwim_X.Y.Z_operand_version_analysis.md` at the repo root (per-target, so a Z-stream run never overwrites a Y-stream doc). The user may override. **Never overwrite an existing file without asking** — if the path exists, `[STOP]` and ask. |
 | G | **Create the test PR?** | `yes` / `no`. Default `yes`. When `no`, run Phases 1–9 as a standalone analysis and **skip Phase 10** — no branch, no PR. Choose `yes` when the proposal needs e2e validation. |
 
 ### 1.4 End of Phase 1 `[STOP]`
@@ -160,7 +171,8 @@ equal max(D), **STOP and require corrected C/D** — do not accept confirmation 
 Apply the Y-stream vs Z-stream limits, pin the baseline version, and run the technical-compatibility
 rules. Key points: **`OCP_MAX` sets the Kubernetes / controller-runtime minor-line caps** (capped by
 minor line — a newer patch on the same minor is fine); **the operand Go cap is the release golang-builder
-(Phase 4.1), not `OCP_MAX`**; Y-stream allows at most one operand minor step, Z-stream is patch-only.
+(Phase 4.1), not `OCP_MAX`**; a Y-stream targets the **N−1 upstream minor line** (the newest upstream
+minor minus one, dropping lower when a ceiling is exceeded), Z-stream is patch-only.
 Full rules, including the operator-config and CSI checks: → **[reference/version-rules.md](reference/version-rules.md)**.
 
 ## Phase 3 — Baseline: "what shipped" `[AUTO]`
@@ -183,8 +195,10 @@ is missing, Phase 4.1 `[STOP]`s with a fixed set of allowed answers.
 ## Phase 5 — Discover and shortlist candidates `[AUTO]`
 
 Discover candidates for **every** operand (including NDR and helper) from **upstream GitHub releases**;
-`art.yaml` / `images_digest.conf` are baseline-only. Shortlist the latest version that passes Phase 2,
-Phase 4, and the builder cap; run the operator-config and CSI checks before locking in.
+`art.yaml` / `images_digest.conf` are baseline-only. Shortlist by the Phase 2 target rule: for a Y-stream,
+target the **N−1 minor line** (newest upstream minor minus one) and take the newest patch on it that passes
+Phase 4 and the builder cap — if N−1 itself exceeds a ceiling, drop to the newest version that fits
+(Z-stream: the newest patch on the baseline minor). Run the operator-config and CSI checks before locking in.
 → **[reference/candidates-and-output.md](reference/candidates-and-output.md)**.
 
 ## Phase 6 — Changelog analysis (required, every hop) `[AUTO]`
@@ -205,7 +219,7 @@ The separate shipping work (distinct from the Phase 10 test PR) — the full ART
 
 ## Phase 9 — Document delivery + machine summary `[AUTO]`
 
-Write the markdown to the output path (default `Ztwim X.Y.Z release.md`; **stop and ask before
+Write the markdown to the output path (default `ztwim_X.Y.Z_operand_version_analysis.md`; **stop and ask before
 overwriting an existing file**) and append the JSON summary. Then, if input G is `yes`, proceed to Phase
 10; if `no`, the document is the final deliverable. Exact JSON shape:
 → **[reference/candidates-and-output.md](reference/candidates-and-output.md)**.
@@ -240,6 +254,6 @@ unmerged** (close only if the user asks). Full steps:
 
 ## Quick invocation examples
 
-- "Which operands for ZTWIM **1.3.0** on OCP **4.21**, **4.22**, **5.0**? Analysis only, no test PR." (input G = `no`, writes `Ztwim 1.3.0 release.md`)
-- "Y-stream analysis **1.3.0**; baseline from the released **1.2.z**; write `Ztwim 1.3.0 release.md`; open the test PR."
+- "Which operands for ZTWIM **1.3.0** on OCP **4.21**, **4.22**, **5.0**? Analysis only, no test PR." (input G = `no`, writes `ztwim_1.3.0_operand_version_analysis.md`)
+- "Y-stream analysis **1.3.0**; baseline from the released **1.2.z**; write `ztwim_1.3.0_operand_version_analysis.md`; open the test PR."
 - "Z-stream **1.2.1**, OCP **5.0**, support **4.23–5.0**; create the test PR on `main`."
