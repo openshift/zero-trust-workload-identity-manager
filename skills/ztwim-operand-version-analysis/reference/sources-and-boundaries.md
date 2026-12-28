@@ -150,3 +150,9 @@ Do not add other choices, and do not guess. If the user did not give caps, state
   **`[STOP]` and ask the user to approve dropping that OCP** from the supported range (Input D) — do not
   leave it as merely "Testing required," and do not mark an in-range OCP unsupported and continue on your
   own. Record the decision (and any approved range change) in the doc's "Supported OCP range" section.
+- **An approved range change re-runs the analysis.** If the user approves dropping an OCP, update Input D,
+  return to the Phase 1.4 confirmation with the corrected C/D (confirm `C == max(D)` again), then
+  **re-derive the Phase 4 ceilings and re-run the Phase 5 shortlist** before continuing. Dropping the
+  newest OCP changes `OCP_MAX` (and with it the Kubernetes / controller-runtime caps), and dropping any
+  OCP can make a previously rejected candidate valid — so never reuse a shortlist built against the old
+  range.
