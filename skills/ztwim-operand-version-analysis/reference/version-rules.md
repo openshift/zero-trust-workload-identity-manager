@@ -15,15 +15,21 @@ Operand semver is `MAJOR.MINOR.PATCH` (NDR uses a `v` prefix, e.g. `v2.15.0`).
 | Stream | ZTWIM example | Allowed operand change | Forbidden |
 |--------|---------------|------------------------|-----------|
 | **Y-stream** | `1.1.0` → `1.2.0` | **At most one MINOR step** per operand (e.g. `1.14.x` → `1.15.x`). PATCH may increase on that minor. | An operand **MAJOR** bump. More than one **MINOR** step in a single ZTWIM Y-stream (e.g. `1.13` → `1.15`) — **not allowed** unless the user explicitly waives it. |
-| **Z-stream** | `1.2.0` → `1.2.1` | **PATCH only** on each operand. | Any operand **MINOR** or **MAJOR** bump. Any **increase** in an operand's `go` directive (in its upstream `go.mod`) versus the baseline — a Z-stream must not adopt a newer Go toolchain on operands. |
+| **Z-stream** | `1.2.0` → `1.2.1` | **PATCH only** on each operand. | Any operand **MINOR** or **MAJOR** bump. |
+
+**Go directive on a Z-stream.** An operand patch release often raises the `go` directive in its upstream
+`go.mod` (upstream rebuilds on the current toolchain, e.g. SPIRE `v1.14.7` `go 1.26.3` → `v1.14.9`
+`go 1.26.10`). A **patch-level** `go` increase is normal drift, **not** a reject — ZTWIM 1.1.3 and 1.0.2
+both shipped one; record it in the analysis. If the operand's `go` **minor** line moves (e.g. `1.25.x` →
+`1.26.x`), **`[STOP]`** and get explicit user approval before proposing it. The binding build constraint
+in every case is §2.3 rule 3 (operand `go` ≤ builder `go`).
 
 ## §2.2 Which version is the baseline?
 
 The baseline is a **fixed, already-shipped identity** — a release tag, a known commit, or the shipped
 image digests for that ZTWIM version. **Do not read it from the moving `HEAD` of a release branch**: that
 branch can already contain post-baseline work (Phase 8 pushes to it), which would silently shift the
-starting operands. Record the exact baseline identity in the Phase 1.4 confirmation table, and keep
-`SKILL.md` ("Which branch do I read?" / Phase 3) and this section in agreement.
+starting operands. Record the exact baseline identity in the Phase 1.4 confirmation table.
 
 | Stream | Target version | Baseline ZTWIM version for operands | Pinned to |
 |--------|----------------|-------------------------------------|-----------|
@@ -58,8 +64,7 @@ These apply on top of §2.1 and the Phase 4 ceilings (see
    builder, and an operand requiring Go `1.27` is a reject when the builder is on `1.26.x` — unless the
    builder moves first. Older `go` lines the builder already satisfies are fine; confirm which toolchain
    the build will actually use. (The `openshift-apiserver` `go` directive read in Phase 4.0 is the
-   platform's Go for context; the builder governs operand builds. Keep the `SKILL.md` overview aligned
-   with this — do not say `OCP_MAX` caps Go.)
+   platform's Go for context; the builder governs operand builds.)
 4. **controller-runtime** (SPIRE and SCM) must be at or below the `OCP_MAX` minor line. **SCM** talks to
    the API server — treat this cap as the highest risk.
 5. **SPIRE** server, agent, and OIDC stay the **same** version. At most **one minor** jump versus
