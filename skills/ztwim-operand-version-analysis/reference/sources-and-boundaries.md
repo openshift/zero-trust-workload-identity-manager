@@ -130,7 +130,7 @@ patch.
 ### 4.1 Go builder cap (authoritative for operands)
 
 On the ztwim-release branch matching the **target** ZTWIM (`release-X.Y`), read `Containerfile.*` for the
-[**openshift-golang-builder**](https://github.com/openshift/golang-builder) image. The builder's Go
+**openshift-golang-builder** image. The builder's Go
 **minor** is the authoritative Go cap for operands — record it in the analysis "Caps used" section.
 
 **When `release-X.Y` does not exist** (common for a brand-new Y-stream not yet branched), **`[STOP]`** and
