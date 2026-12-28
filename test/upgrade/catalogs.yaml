@@ -1,0 +1,73 @@
+apiVersion: zero-trust.openshift.io/v1
+kind: StageUpgrade
+mirror:
+  source: registry.stage.redhat.io
+  mirrors:
+    - brew.registry.redhat.io
+  mirrorSourcePolicy: AllowContactingSource
+catalogs:
+  "4.20":
+    name: brew-registry-catalog-420
+    namespace: openshift-marketplace
+    image: registry-proxy.engineering.redhat.com/rh-osbs/iib:1271845
+    digest: sha256:7dbef3c2582c1907d52eb1b1efcb73e42c394ca52ce7b31c2c185a835bceaf3b
+    package: openshift-zero-trust-workload-identity-manager
+    channel: stable-v1
+  "4.21":
+    name: brew-registry-catalog-421
+    namespace: openshift-marketplace
+    image: registry-proxy.engineering.redhat.com/rh-osbs/iib:1271843
+    digest: sha256:f87a48d196d507f68cbeb69dfa822e00c3e91541ad64714330c94e4b8adb318a
+    package: openshift-zero-trust-workload-identity-manager
+    channel: stable-v1
+  "4.22":
+    name: brew-registry-catalog-422
+    namespace: openshift-marketplace
+    image: registry-proxy.engineering.redhat.com/rh-osbs/iib:1271844
+    digest: sha256:1b2728f60789e306048daf00dea3930cff94298ee0653cf6a0f6b51761fcfeba
+    package: openshift-zero-trust-workload-identity-manager
+    channel: stable-v1
+  "5.0":
+    name: brew-registry-catalog-50
+    namespace: openshift-marketplace
+    image: registry-proxy.engineering.redhat.com/rh-osbs/iib:1271842
+    digest: sha256:74f363babed9771914c37c65a9df7845f42375e3e1a8059f6746d11dc288edaa
+    package: openshift-zero-trust-workload-identity-manager
+    channel: stable-v1
+images:
+  operator:
+    version: v1.2.0
+    image: registry.stage.redhat.io/zero-trust-workload-identity-manager/zero-trust-workload-identity-manager-rhel9@sha256:978e0a3c3f27036d6a07880de3b18e342141df7fb4e4ce7a5de54ca1d4548bee
+    commit: 720adf4e5ee5a3098a5a3341b6237051d469f9d6
+    built: "2026-12-16"
+    validate: true
+  spire-server:
+    version: v1.15.5
+    image: registry.stage.redhat.io/zero-trust-workload-identity-manager/spiffe-spire-server-rhel9@sha256:5eb257e2c4f5bc98c2ea28de56590047ec6d1a8c64061e5bf6d5297ab9a4ce77
+    commit: bc0be77f7949503a03fb8ea9de6e2df5b4eea56d
+    built: "2026-12-16"
+    validate: true
+  spire-agent:
+    version: v1.15.5
+    image: registry.stage.redhat.io/zero-trust-workload-identity-manager/spiffe-spire-agent-rhel9@sha256:3be3d54ea1536fbb9f7642e69585a2535e8b0d35b68a7e3ad898faefd51558d1
+    commit: bc0be77f7949503a03fb8ea9de6e2df5b4eea56d
+    built: "2026-12-16"
+    validate: true
+  spiffe-csi-driver:
+    version: v0.2.13
+    image: registry.stage.redhat.io/zero-trust-workload-identity-manager/spiffe-csi-driver-rhel9@sha256:18ef500687dee42c5af2a9bd5bb346e4fa0211f63dfaafa21ddc86c668d7a0ba
+    commit: bc0be77f7949503a03fb8ea9de6e2df5b4eea56d
+    built: "2026-12-16"
+    validate: true
+  spire-oidc:
+    version: v1.15.5
+    image: registry.stage.redhat.io/zero-trust-workload-identity-manager/spiffe-spire-oidc-discovery-provider-rhel9@sha256:414ff4073707b5c6b40975afa84372426edae7d61ce266dbb12450a55099d958
+    commit: bc0be77f7949503a03fb8ea9de6e2df5b4eea56d
+    built: "2026-12-16"
+    validate: true
+  spire-controller-manager:
+    version: v0.7.1
+    image: registry.stage.redhat.io/zero-trust-workload-identity-manager/spiffe-spire-controller-manager-rhel9@sha256:1bbc576b55c496325ecf4e362e53407b9db150756d955811b69e0b0c83edffb9
+    commit: bc0be77f7949503a03fb8ea9de6e2df5b4eea56d
+    built: "2026-12-16"
+    validate: true
