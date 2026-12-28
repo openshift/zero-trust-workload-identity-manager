@@ -129,9 +129,12 @@ patch.
 
 ### 4.1 Go builder cap (authoritative for operands)
 
-On the ztwim-release branch matching the **target** ZTWIM (`release-X.Y`), read `Containerfile.*` for the
-**openshift-golang-builder** image. The builder's Go
-**minor** is the authoritative Go cap for operands — record it in the analysis "Caps used" section.
+On the ztwim-release branch matching the **target** ZTWIM (`release-X.Y`), read the builder `FROM` line in
+`Containerfile.*` (e.g. `Containerfile.spire-server`). It has the shape
+`registry.redhat.io/openshift/golang-builder:golang-builder-v<GO_MINOR>-rhel9` — a **registry pullspec**,
+not a GitHub repo. The `<GO_MINOR>` in that tag is the authoritative Go cap for operands (e.g.
+`golang-builder-v1.26-rhel9` on both `release-1.1` and `release-1.2` → Go `1.26`); record it in the
+analysis "Caps used" section.
 
 **When `release-X.Y` does not exist** (common for a brand-new Y-stream not yet branched), **`[STOP]`** and
 ask the user which Go builder to use. Accept exactly three answers:
