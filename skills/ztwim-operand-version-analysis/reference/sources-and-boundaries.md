@@ -100,7 +100,11 @@ From `OCP_MAX` (input C):
    [openshift-apiserver](https://github.com/openshift/openshift-apiserver) and
    [controller-runtime-common](https://github.com/openshift/controller-runtime-common)
    (`5.0` → `release-5.0`, `4.23` → `release-4.23`).
-2. Verify the branch exists (the `go.mod` URL returns HTTP 200).
+2. Verify the branch exists (the `go.mod` URL returns HTTP 200). **If a component has no `release-<OCP>`
+   branch** (e.g. `controller-runtime-common` has no `release-4.20` / `release-4.21`), read the same
+   `release-<OCP>` branch of
+   [machine-config-operator](https://github.com/openshift/machine-config-operator) and take the
+   `k8s.io/*` / `sigs.k8s.io/controller-runtime` versions from its `go.mod` instead.
 3. Also read the `OCP_MIN` branch, but **only** to spot API/behavior differences and **test targets**
    (4.2).
 
