@@ -3,13 +3,13 @@
 > **Purpose:** canonical, unambiguous runbook for releasing **Zero Trust Workload
 > Identity Manager (ZTWIM)** z-streams through the ART pipeline.
 >
-> **Invoke:** `@chai-bot release ztwim <version> using release_plan_art.md`
+> **Invoke:** `@chai-bot release ztwim <version> using release-runbooks/release_plan_art.md`
 >
 > **Companion:** the build/stage **monitoring** procedure lives in
-> `release_plan_monitor.md` (same repo root); Steps 4 and 5 hand off to it. Release
+> `release_plan_monitor.md` (same `release-runbooks/` directory); Steps 4 and 5 hand off to it. Release
 > **inputs are defined only here** — the monitor file never re-declares them.
 >
-> **This file lives at the repo root of `openshift/zero-trust-workload-identity-manager`
+> **This file lives in `release-runbooks/` of `openshift/zero-trust-workload-identity-manager`
 > (`main`).** ⚠️ That repo is **public** — the internal companion doc (`release_plan_art.INTERNAL.md`) holds the internal pipeline/dashboard URLs;
 > nothing internal-only is committed to this public file.
 

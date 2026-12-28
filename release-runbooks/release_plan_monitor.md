@@ -8,7 +8,7 @@
 > image values are defined **only in `release_plan_art.md` (Step 1)**. This file never
 > re-declares them — it uses the values already confirmed there.
 >
-> **This file lives at the repo root of `openshift/zero-trust-workload-identity-manager`
+> **This file lives in `release-runbooks/` of `openshift/zero-trust-workload-identity-manager`
 > (`main`) and is PUBLIC** — no internal URLs (those stay in `release_plan_art.INTERNAL.md`).
 
 ---
