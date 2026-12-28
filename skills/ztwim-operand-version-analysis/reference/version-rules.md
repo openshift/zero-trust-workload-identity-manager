@@ -22,9 +22,11 @@ line available for the operand and step **one minor below it** (N−1).
 
 - **"Latest/newest" means the newest upstream MINOR line, not the newest patch** — `1.17.0` and `1.17.3`
   are the same step (both are minor line `1.17`).
-- **N−1 is a preference, not a hard cap.** The Phase 4 ceilings (Kubernetes minor, controller-runtime
-  minor, Go builder — see §2.3) still win: **if the N−1 target exceeds any ceiling, drop to the newest
-  version that fits the ceilings**.
+- **N−1 is the aim only when all the dependency conditions are satisfied** — the `k8s.io/*` Kubernetes
+  library caps, the controller-runtime cap, the Go builder cap (Phase 4.1), **and** any other important
+  package/library dependencies the operand hop pulls in (§2.3). It is **not a hard-and-fast rule**: if the
+  N−1 target fails any of those conditions (i.e. upgrading to it would break compatibility), do not take
+  it — fall back to the **maximum (newest) operand version that satisfies every condition**.
 - Within the chosen minor line, take the **newest patch that fits**.
 - The old baseline-anchored minor-step cap **no longer applies** — under N−1 the target can sit several
   minor lines above the baseline.
@@ -80,9 +82,9 @@ These apply on top of §2.1 and the Phase 4 ceilings (see
 4. **controller-runtime** (SPIRE and SCM) must be at or below the `OCP_MAX` minor line. **SCM** talks to
    the API server — treat this cap as the highest risk.
 5. **SPIRE** server, agent, and OIDC stay the **same** version. Pick that version by the Y-/Z-stream
-   target rule (§2.1) — for a Y-stream, the **N−1** upstream minor line that fits the Phase 4 ceilings
-   (dropping lower if N−1 exceeds a ceiling). After the other checks pass, prefer the newest **patch** on
-   the chosen minor.
+   target rule (§2.1) — for a Y-stream, the **newest (maximum) operand version that satisfies every
+   dependency condition, aiming for the N−1 minor line**. After the other checks pass, prefer the newest
+   **patch** on the chosen minor.
 6. **Operator-rendered config (no Helm).** The operator emits agent, server, OIDC, and SCM config and
    container args. For every version hop, read the changelog and confirm that the keys/flags the operator
    still emits are **valid** in the candidate operand. A removed or renamed option is a **required

@@ -27,10 +27,10 @@ they can never move the shortlist forward; use them for the **baseline** (Phase 
 | Helper | [spiffe/spiffe-helper releases](https://github.com/spiffe/spiffe-helper/releases) | release repo `images_digest.conf` / ocp-build-data |
 
 **Shortlist:** apply the Y-/Z-stream target rule in [version-rules.md](version-rules.md) (§2.1). For a
-Y-stream, **target the N−1 minor line** (the newest upstream minor line minus one), then take the **newest
-patch on that line** that satisfies §2.3, the Phase 4 ceilings, and the Go builder (Phase 4.1, in
-[sources-and-boundaries.md](sources-and-boundaries.md)); **if N−1 itself exceeds a ceiling, drop to the
-newest version that fits** (Z-stream: the newest patch on the baseline minor). Read each candidate tag's
+Y-stream, **aim for the N−1 minor line** (the newest upstream minor line minus one) and take the **newest
+patch on that line**, but if N−1 fails any dependency condition — §2.3, the Phase 4 ceilings, or the Go
+builder (Phase 4.1, in [sources-and-boundaries.md](sources-and-boundaries.md)) — **fall back to the
+maximum version that satisfies all of them** (Z-stream: the newest patch on the baseline minor). Read each candidate tag's
 `go.mod`. Run **§2.3 rule 6** (operator config) and **rule 7** (CSI) before locking the proposal.
 
 **Rejected versions:** keep a list with a one-line reason each, for the doc and the JSON (Phase 9).

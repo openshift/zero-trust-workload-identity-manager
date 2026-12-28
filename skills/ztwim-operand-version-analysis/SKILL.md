@@ -171,8 +171,9 @@ equal max(D), **STOP and require corrected C/D** — do not accept confirmation 
 Apply the Y-stream vs Z-stream limits, pin the baseline version, and run the technical-compatibility
 rules. Key points: **`OCP_MAX` sets the Kubernetes / controller-runtime minor-line caps** (capped by
 minor line — a newer patch on the same minor is fine); **the operand Go cap is the release golang-builder
-(Phase 4.1), not `OCP_MAX`**; a Y-stream targets the **N−1 upstream minor line** (the newest upstream
-minor minus one, dropping lower when a ceiling is exceeded), Z-stream is patch-only.
+(Phase 4.1), not `OCP_MAX`**; a Y-stream **aims for N−1** (the newest upstream minor line minus one) but,
+if N−1 fails any dependency condition, falls back to the **maximum version that satisfies all of them**;
+Z-stream is patch-only.
 Full rules, including the operator-config and CSI checks: → **[reference/version-rules.md](reference/version-rules.md)**.
 
 ## Phase 3 — Baseline: "what shipped" `[AUTO]`
@@ -196,8 +197,8 @@ is missing, Phase 4.1 `[STOP]`s with a fixed set of allowed answers.
 
 Discover candidates for **every** operand (including NDR and helper) from **upstream GitHub releases**;
 `art.yaml` / `images_digest.conf` are baseline-only. Shortlist by the Phase 2 target rule: for a Y-stream,
-target the **N−1 minor line** (newest upstream minor minus one) and take the newest patch on it that passes
-Phase 4 and the builder cap — if N−1 itself exceeds a ceiling, drop to the newest version that fits
+**aim for the N−1 minor line** (newest upstream minor minus one) and take the newest patch on it, but if
+N−1 fails any dependency condition fall back to the **maximum version that satisfies all of them**
 (Z-stream: the newest patch on the baseline minor). Run the operator-config and CSI checks before locking in.
 → **[reference/candidates-and-output.md](reference/candidates-and-output.md)**.
 
