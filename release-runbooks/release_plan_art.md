@@ -98,6 +98,35 @@ if it flags a red item.
    on the target branches.
 4. **Report** a go/no-go checklist; do not advance with an open red flag.
 
+5. **Pre-Step-3 summary table (MANDATORY `[STOP]`):** before raising any PR, display ONE
+   consolidated table covering **every Step 1 input (1a–1g)** PLUS, per operator/operand,
+   the **`branch.target` commit (short hash + date)** and the **multi-arch verification
+   result** (built/verified for every `group.yml` `arch`). Get an explicit **yes/no** on
+   this table before advancing to Step 3.
+
+   _Inputs (all of Step 1):_
+
+   | # | Input | Value |
+   |---|---|---|
+   | 1a | Operator (release) version | |
+   | 1a′ | Group version | |
+   | 1b | Operator & operand branch targets | |
+   | 1c | OCP target versions | |
+   | 1d | Golang builder | |
+   | 1e | UBI base image | |
+   | 1f | Dependency images / operand pins | |
+   | 1g | QE / DOC approvers | |
+
+   _Commits + multi-arch (Step 2):_
+
+   | Component | Source repo | branch.target | Commit | Date | Multi-arch (all arches) |
+   |---|---|---|---|---|---|
+   | operator | | | | | |
+   | spire-server / agent / oidc | | | | | |
+   | spire-controller-manager | | | | | |
+   | spiffe-csi-driver | | | | | |
+   | spiffe-helper | | | | | |
+
 ## Step 3 — Raise configuration PRs `[PR]`
 **Inputs from you:** **approve each PR** (Chai returns the URLs) and **confirm any
 operand-pin / branch-target change** before it is applied.
