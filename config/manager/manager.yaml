@@ -81,15 +81,15 @@ spec:
         - name: OPERATOR_VERSION
           value: 1.2.0
         - name: RELATED_IMAGE_SPIRE_SERVER
-          value: ghcr.io/spiffe/spire-server:1.15.5
+          value: quay.io/redhat-user-workloads/ocp-art-tenant/art-images@sha256:01dcb961e684f94b6d2a9e2762205e6342a42141842b2b8ed3de4ef90ee63184
         - name: RELATED_IMAGE_SPIRE_AGENT
-          value: ghcr.io/spiffe/spire-agent:1.15.5
+          value: quay.io/redhat-user-workloads/ocp-art-tenant/art-images@sha256:0fd5f289b7dd4d2bb3d0dad22324dc51287e57fdb401889ddb1c27690aec6539
         - name: RELATED_IMAGE_SPIFFE_CSI_DRIVER
-          value: ghcr.io/spiffe/spiffe-csi-driver:0.2.13
+          value: quay.io/redhat-user-workloads/ocp-art-tenant/art-images@sha256:81a9a0afd7e6409491b0cf77f0e77394597bfef020acffdb4d106ebb10b057e3
         - name: RELATED_IMAGE_SPIRE_OIDC_DISCOVERY_PROVIDER
-          value: ghcr.io/spiffe/oidc-discovery-provider:1.15.5
+          value: quay.io/redhat-user-workloads/ocp-art-tenant/art-images@sha256:a6c3f153a15b4009419a50895479deb866d6cd87885caa9487defb0730ed5827
         - name: RELATED_IMAGE_SPIRE_CONTROLLER_MANAGER
-          value: ghcr.io/spiffe/spire-controller-manager:0.7.1
+          value: quay.io/redhat-user-workloads/ocp-art-tenant/art-images@sha256:1aa9668cf828d49221bc59d46aebfa1153e070ad14de49ce001608b299f5bd7b
         - name: RELATED_IMAGE_NODE_DRIVER_REGISTRAR
           value: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.17.0
         - name: RELATED_IMAGE_SPIFFE_CSI_INIT_CONTAINER
