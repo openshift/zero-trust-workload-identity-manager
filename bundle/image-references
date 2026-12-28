@@ -22,11 +22,11 @@ spec:
   - name: spiffe-spire-controller-manager-rhel9
     from:
       kind: DockerImage
-      name: ghcr.io/spiffe/spire-controller-manager:0.6.4
+      name: ghcr.io/spiffe/spire-controller-manager:0.6.6
   - name: spiffe-csi-driver-rhel9
     from:
       kind: DockerImage
-      name: ghcr.io/spiffe/spiffe-csi-driver:0.2.8
+      name: ghcr.io/spiffe/spiffe-csi-driver:0.2.13
   - name: spiffe-helper-rhel9
     from:
       kind: DockerImage
