@@ -66,6 +66,8 @@ ai-docs/
 
 **AI Agent Path**: [`ai-docs/README.md`](ai-docs/README.md) → domain/ → architecture/ → ZTWIM_DEVELOPMENT.md → decisions/
 
+**Agent Skills**: see [`skills/`](skills/) (e.g. [`skills/ztwim-operand-version-analysis/SKILL.md`](skills/ztwim-operand-version-analysis/SKILL.md)).
+
 **Platform Patterns**: [Operator](https://github.com/openshift/enhancements/tree/master/ai-docs) | [Testing](https://github.com/openshift/enhancements/tree/master/ai-docs) | [Security](https://github.com/openshift/enhancements/tree/master/ai-docs)
 
 ## Upstream Operands

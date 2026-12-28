@@ -1,0 +1,82 @@
+# ZTWIM version rules (Phase 2)
+
+Reference for `SKILL.md` Phase 2. Covers the Y-stream vs Z-stream limits, how to pin the baseline
+version, and the per-candidate technical-compatibility rules.
+
+## Contents
+- §2.1 Y-stream vs Z-stream
+- §2.2 Which version is the baseline?
+- §2.3 Technical compatibility (10 rules)
+
+## §2.1 Y-stream vs Z-stream
+
+Operand semver is `MAJOR.MINOR.PATCH` (NDR uses a `v` prefix, e.g. `v2.15.0`).
+
+| Stream | ZTWIM example | Allowed operand change | Forbidden |
+|--------|---------------|------------------------|-----------|
+| **Y-stream** | `1.1.0` → `1.2.0` | **At most one MINOR step** per operand (e.g. `1.14.x` → `1.15.x`). PATCH may increase on that minor. | An operand **MAJOR** bump. More than one **MINOR** step in a single ZTWIM Y-stream (e.g. `1.13` → `1.15`) — **not allowed** unless the user explicitly waives it. |
+| **Z-stream** | `1.2.0` → `1.2.1` | **PATCH only** on each operand. | Any operand **MINOR** or **MAJOR** bump. Any **increase** in an operand's `go` directive (in its upstream `go.mod`) versus the baseline — a Z-stream must not adopt a newer Go toolchain on operands. |
+
+## §2.2 Which version is the baseline?
+
+The baseline is a **fixed, already-shipped identity** — a release tag, a known commit, or the shipped
+image digests for that ZTWIM version. **Do not read it from the moving `HEAD` of a release branch**: that
+branch can already contain post-baseline work (Phase 8 pushes to it), which would silently shift the
+starting operands. Record the exact baseline identity in the Phase 1.4 confirmation table, and keep
+`SKILL.md` ("Which branch do I read?" / Phase 3) and this section in agreement.
+
+| Stream | Target version | Baseline ZTWIM version for operands | Pinned to |
+|--------|----------------|-------------------------------------|-----------|
+| **Z-stream** | `X.Y.Z` | **`X.Y.(Z-1)`**. If `Z == 0` this is invalid — the first patch on a new Y-stream is a **Y-stream** analysis, not a Z-stream. | the `X.Y.(Z-1)` release tag / shipped digests on the `release-X.Y` line |
+| **Y-stream** | `X.Y.0` (or, if your team ships the first GA as a later patch, the exact version the user names) | **the latest released Z-stream on the previous Y-stream line** — the highest released `X.(Y-1).*` (e.g. target `1.2.0` → baseline `1.1.3`) | the `X.(Y-1).*` release tag / shipped digests |
+
+Example of the trap this avoids: target `1.2.1`, baseline should be **1.2.0** (SPIRE `1.15.5`). If someone
+has already pushed `1.15.6` toward `1.2.1` onto `release-1.2`, reading `HEAD` would make the baseline
+`1.15.6` and understate the hop (or miss a Go bump) relative to the real `1.2.0`. Pin to the shipped
+`1.2.0` identity instead.
+
+## §2.3 Technical compatibility (apply to every candidate)
+
+These apply on top of §2.1 and the Phase 4 ceilings (see
+[sources-and-boundaries.md](sources-and-boundaries.md)).
+
+1. **The newest OCP (`OCP_MAX`) sets the Kubernetes and controller-runtime caps.** Every operand must fit
+   `OCP_MAX`'s Kubernetes and controller-runtime minor lines. The operand **Go** cap is the ztwim-release
+   golang builder (Phase 4.1), **not** `OCP_MAX`. `OCP_MIN` (the oldest OCP): library age alone never
+   rejects a candidate, but a hard missing API/behavior on `OCP_MIN` does (Phase 4.2).
+2. **Cap by minor line, not by an exact `require`.** An operand's `k8s.io` **minor** must not exceed the
+   `OCP_MAX` Kubernetes minor. OCP Kubernetes `1.36.y` allows `k8s.io` `v0.36.*` or older; `v0.37` is a
+   **reject** for SPIRE, SCM, NDR, and helper. A newer **patch** on the *same* minor (platform `1.36.2`,
+   library `v0.36.3`) **is allowed** — call it out in the doc. The exact `k8s.io` / controller-runtime
+   versions pinned in `openshift-apiserver` and `controller-runtime-common` are the **platform's own
+   build**; use them to read the minor line, not as an exact-version ceiling for operands.
+3. **Go.** The **authoritative Go cap for operands is the ztwim-release golang builder** (Phase 4.1) —
+   that image is what compiles the operand builds. Read each operand's `go.mod` `go` line; its Go
+   **minor** must not exceed the builder's. An operand requiring Go 1.27 is a reject when the builder is
+   on 1.26.x, unless the builder moves first. Older Go lines the builder can still compile are fine. (The
+   `openshift-apiserver` `go` directive read in Phase 4.0 is the platform's Go for context; the builder
+   governs operand builds. Keep the `SKILL.md` overview aligned with this — do not say `OCP_MAX` caps Go.)
+4. **controller-runtime** (SPIRE and SCM) must be at or below the `OCP_MAX` minor line. **SCM** talks to
+   the API server — treat this cap as the highest risk.
+5. **SPIRE** server, agent, and OIDC stay the **same** version. At most **one minor** jump versus
+   baseline (§2.1). After the other checks pass, prefer the newest **patch** on that minor.
+6. **Operator-rendered config (no Helm).** The operator emits agent, server, OIDC, and SCM config and
+   container args. For every version hop, read the changelog and confirm that the keys/flags the operator
+   still emits are **valid** in the candidate operand. A removed or renamed option is a **required
+   operator code change** (SPIRE rejects unknown keys). **Where to look:** `pkg/controller/` ConfigMap
+   code and tests (agent, server, OIDC, controller-manager). Example: `retry_bootstrap` →
+   `rebootstrap_mode: auto`.
+7. **CSI protocol (CSI + NDR).** The *CSI spec version* — the kubelet↔driver protocol defined by
+   [container-storage-interface/spec](https://github.com/container-storage-interface/spec), e.g. spec
+   `v1.11` → `v1.12` — is **different** from the *spiffe-csi image version* (e.g. `0.2.13`). Kubelet uses
+   CSI spec **v1** (`NodePublishVolume`, `NodeUnpublishVolume`). A CSI **spec** bump `v1.11` → `v1.12` is
+   allowed (it adds optional RPCs only). A **new CSI spec major** that changes call semantics is a
+   reject. Read the driver changelog for behavior on those calls — for example, spiffe-csi `0.2.12`
+   returning success when the path is already mounted **prevented** duplicate mounts after a kubelet
+   restart. spiffe-csi often has no `k8s.io` client; **NDR** does, so NDR must pass rule 2.
+8. **SCM API SDK** should track the chosen SPIRE minor. Call out a **datastore schema migration** if the
+   SPIRE changelog lists one.
+9. **Do not downgrade the operator's `go.mod`** to match an operand — operand images build separately.
+   Note CVEs only when they change which tag you pick; reachability is a separate analysis.
+10. **Helper** uses the same Kubernetes and Go caps as the other operands — it is **not** waived just
+    because it only imports `wait` / `retry`.
