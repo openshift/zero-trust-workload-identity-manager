@@ -162,7 +162,7 @@ A shipment MR is auto-created in `ocp-shipment-data` (example: MR !962).
 ## Step 7 — Test-only `RELATED_IMAGES` PR on the operator **release branch** — DO NOT MERGE, NO APPROVAL `[PR]`
 **Inputs from you:** *none to raise it*; **confirm once CI is green** so Chai can close it
 in Step 8.
-Purpose: run the existing e2e + CI suite against the latest stage builds. Throwaway PR,
+Purpose: run the existing e2e + CI suite against the latest operand stage builds. Throwaway PR,
 never merged, **needs no approval**.
 1. Cut the throwaway branch **off the operator release branch** confirmed in Step 1b
    (e.g. `release-1.1`), **never `main`**; the test PR targets that same
@@ -172,10 +172,6 @@ never merged, **needs no approval**.
    with the stage-build digests.
 3. Raise the PR against the release branch and return the URL (no "get it approved" — it won't be merged).
 4. **Trigger e2e** by commenting **`/test e2e-operator`** and **`/test e2e-operator-arm64`** on the PR.
-   *Note:* the `e2e-operator-arm64` job may not yet be defined for every operator release
-   branch; it is being enabled in parallel, so if Prow reports the arm64 job is unknown,
-   proceed with `e2e-operator` (amd64) passing and run `e2e-operator-arm64` once it is
-   available.
 5. **All CI jobs must pass, including `e2e-operator` and `e2e-operator-arm64`.** On an **infra-related** failure (confirm from the Prow job logs), re-trigger the **failed job** by commenting `/test <failed-job>` on the PR.
 
 ## Step 8 — Report CI, then close the test PR `[AUTO]` → `[PR]` close
