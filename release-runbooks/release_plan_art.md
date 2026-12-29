@@ -172,6 +172,10 @@ never merged, **needs no approval**.
    with the stage-build digests.
 3. Raise the PR against the release branch and return the URL (no "get it approved" — it won't be merged).
 4. **Trigger e2e** by commenting **`/test e2e-operator`** and **`/test e2e-operator-arm64`** on the PR.
+   *Note:* the `e2e-operator-arm64` job may not yet be defined for every operator release
+   branch; it is being enabled in parallel, so if Prow reports the arm64 job is unknown,
+   proceed with `e2e-operator` (amd64) passing and run `e2e-operator-arm64` once it is
+   available.
 5. **All CI jobs must pass, including `e2e-operator` and `e2e-operator-arm64`.** On an **infra-related** failure (confirm from the Prow job logs), re-trigger the **failed job** by commenting `/test <failed-job>` on the PR.
 
 ## Step 8 — Report CI, then close the test PR `[AUTO]` → `[PR]` close
