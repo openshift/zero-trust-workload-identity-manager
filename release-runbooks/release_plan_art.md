@@ -56,7 +56,7 @@ two-part** — e.g. the `1.0` line is `release-1.0.0` while `1.1`/`1.2` are `rel
 | Role | Repo | Branch |
 |---|---|---|
 | ART config | `openshift-eng/ocp-build-data` | `zero-trust-X.Y` (e.g. `zero-trust-1.1`) |
-| Operator (upstream) | `openshift/zero-trust-workload-identity-manager` | `release-X.Y` or `release-X.Y.Z` (confirm actual); test PR targets `main` |
+| Operator (upstream) | `openshift/zero-trust-workload-identity-manager` | `release-X.Y` or `release-X.Y.Z` (confirm actual); **the Step 7 test PR targets this same release branch, not `main`** |
 | Operand — spire-server / spire-agent / oidc-discovery-provider | `openshift/spiffe-spire` | per `images/*.yml` |
 | Operand — spire-controller-manager | `openshift/spiffe-spire-controller-manager` | per `images/*.yml` |
 | Operand — spiffe-csi | `openshift/spiffe-spiffe-csi` | per `images/*.yml` |
@@ -159,16 +159,20 @@ A shipment MR is auto-created in `ocp-shipment-data` (example: MR !962).
    **advisory.yaml link** (full shipped-image list), **per-OCP-version files** (one per
    selected OCP version; **highlight any intended version missing**).
 
-## Step 7 — Test-only `RELATED_IMAGES` PR on `main` — DO NOT MERGE, NO APPROVAL `[PR]`
+## Step 7 — Test-only `RELATED_IMAGES` PR on the operator **release branch** — DO NOT MERGE, NO APPROVAL `[PR]`
 **Inputs from you:** *none to raise it*; **confirm once CI is green** so Chai can close it
 in Step 8.
 Purpose: run the existing e2e + CI suite against the latest stage builds. Throwaway PR,
 never merged, **needs no approval**.
-1. Replace the `RELATED_IMAGES` entries in **both** `config/manager/manager.yaml` and
+1. Cut the throwaway branch **off the operator release branch** confirmed in Step 1b
+   (e.g. `release-1.1`), **never `main`**; the test PR targets that same
+   `release-X.Y`/`release-X.Y.Z` branch.
+2. Replace the `RELATED_IMAGES` entries in **both** `config/manager/manager.yaml` and
    `bundle/manifests/zero-trust-workload-identity-manager.clusterserviceversion.yaml`
    with the stage-build digests.
-2. Raise the PR and return the URL (no "get it approved" — it won't be merged).
-3. Opening the PR runs the presubmit CI. **All CI jobs must pass, including `e2e-operator`.** On an **infra-related** failure (confirm from the Prow job logs), re-trigger the **failed job** by commenting `/test <failed-job>` on the PR.
+3. Raise the PR against the release branch and return the URL (no "get it approved" — it won't be merged).
+4. **Trigger e2e** by commenting **`/test e2e-operator`** and **`/test e2e-operator-arm64`** on the PR.
+5. **All CI jobs must pass, including `e2e-operator` and `e2e-operator-arm64`.** On an **infra-related** failure (confirm from the Prow job logs), re-trigger the **failed job** by commenting `/test <failed-job>` on the PR.
 
 ## Step 8 — Report CI, then close the test PR `[AUTO]` → `[PR]` close
 **Inputs from you:** **your ack on all-green** to close the unmerged PR.
