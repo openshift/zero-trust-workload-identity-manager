@@ -95,8 +95,8 @@ func (r *SpireOidcDiscoveryProviderReconciler) reconcileRoute(ctx context.Contex
 			// If route is already ready, don't update the status to avoid overwriting the reason
 		}
 	} else {
-		// Only update status if it's currently enabled
-		statusMgr.AddCondition(RouteAvailable, "ManagedRouteDisabled",
+		// Record the disabled route in status even if it was never enabled.
+		statusMgr.AddInformationalCondition(RouteAvailable, "ManagedRouteDisabled",
 			"Spire OIDC Managed Route disabled",
 			metav1.ConditionFalse)
 	}

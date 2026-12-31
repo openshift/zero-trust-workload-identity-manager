@@ -12,6 +12,7 @@ import (
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/controller/status"
 	"github.com/openshift/zero-trust-workload-identity-manager/pkg/controller/utils"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -389,6 +390,35 @@ func createRouteTestZTWIM() *v1alpha1.ZeroTrustWorkloadIdentityManager {
 			ClusterName:     "test-cluster",
 			BundleConfigMap: "spire-bundle",
 		},
+	}
+}
+
+func TestDisabledFederationRouteKeepsServerReady(t *testing.T) {
+	ctx := context.Background()
+	fakeClient := &fakes.FakeCustomCtrlClient{}
+	reconciler := newRouteTestReconciler(fakeClient)
+	mgr := status.NewManager(fakeClient)
+	server := createRouteTestServer()
+	server.Spec.Federation.ManagedRoute = "false"
+	apimeta.SetStatusCondition(&server.Status.Conditions, metav1.Condition{
+		Type: RouteAvailable, Status: metav1.ConditionTrue, Reason: "FederationRouteCreated",
+	})
+
+	if err := reconciler.reconcileRoute(ctx, server, mgr, createRouteTestZTWIM(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ApplyStatus(ctx, server, func() *v1alpha1.ConditionalStatus {
+		return &server.Status.ConditionalStatus
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	route := apimeta.FindStatusCondition(server.Status.Conditions, RouteAvailable)
+	if route == nil || route.Status != metav1.ConditionFalse || route.Reason != "FederationRouteDisabled" {
+		t.Fatalf("expected RouteAvailable=False / FederationRouteDisabled, got %+v", route)
+	}
+	if !apimeta.IsStatusConditionTrue(server.Status.Conditions, v1alpha1.Ready) {
+		t.Fatalf("expected Ready=True, got %+v", server.Status.Conditions)
 	}
 }
 
